@@ -21,9 +21,9 @@
     </ul>
   </description>
   <releases>
-    <release version="1.4.48" date="2026-10-10">
+    <release version="1.4.49" date="2026-11-30">
       <description>
-	  <p>Fix a crash when opening genres/playlists view</p>
+	  <p>Add double click feature for headset button</p>
       </description>
     </release>
   </releases>
