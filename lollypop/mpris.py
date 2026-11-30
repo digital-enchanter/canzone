@@ -22,6 +22,7 @@ from lollypop.logger import Logger
 from lollypop.define import App, ArtSize, Repeat, Notifications
 from lollypop.objects_track import Track
 
+from time import time
 
 class Server:
 
@@ -181,6 +182,7 @@ class MPRIS(Server):
             "/org/mpris/MediaPlayer2/TrackList/NoTrack")}
         self.__track_id = self.__get_media_id(0)
         self.__bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.__play_pause_time = int(time())
         Gio.bus_own_name_on_connection(self.__bus,
                                        self.__MPRIS_LOLLYPOP,
                                        Gio.BusNameOwnerFlags.NONE,
@@ -215,7 +217,12 @@ class MPRIS(Server):
         App().player.pause()
 
     def PlayPause(self):
-        App().player.play_pause()
+        play_pause_time = int(time())
+        if play_pause_time - self.__play_pause_time < 2:
+            App().player.next()
+        else:
+            App().player.play_pause()
+        self.__play_pause_time = play_pause_time
 
     def Stop(self):
         App().player.stop()
