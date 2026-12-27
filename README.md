@@ -1,79 +1,41 @@
-# Lollypop music player
+# Canzone
 
-![Lollypop logo](https://gitlab.gnome.org/World/lollypop/raw/master/data/icons/hicolor/256x256/apps/org.gnome.Lollypop.png)
+Your music as a wall of covers. A music player for Linux. Two short films show it moving: [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/).
 
-Support Lollypop: https://www.patreon.com/gnumdk
+![A wall of record covers, with a line across the top that shows the songs that play one after another](docs/wall.jpg)
 
-Lollypop is a new GNOME music playing application.
+Point at a cover and it grows a little; click it and it plays, with its songs beside it. One line across the top shows what played, what plays now and everything that follows, each song as long as it lasts.
 
-- Users: https://wiki.gnome.org/Apps/Lollypop
+| All around you | One big picture, laid from every cover | Sideways |
+| --- | --- | --- |
+| ![The covers on the inside of a sphere](docs/sphere.jpg) | ![Hundreds of small covers that together make one large cover](docs/picture.jpg) | ![The covers in rows that run to the side](docs/side.jpg) |
 
-- Translators: https://hosted.weblate.org/projects/gnumdk/
+No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, and for photographs of your artists, at Wikimedia Commons. The records in the pictures don't exist: they were drawn for these pictures.
 
-- Contributions: https://gitlab.gnome.org/World/lollypop/-/wikis/Contributions
+## Installing
 
-It provides:
-
-- MP3/4, Ogg and FLAC.
-- Genre/cover browsing
-- Genre/artist/cover browsing
-- Search
-- Main playlist (called queue in other apps)
-- Party mode
-- ReplayGain
-- Cover art downloader
-- Context artist view
-- MTP sync
-- Fullscreen view
-- Last.fm support
-- Auto install codecs
-- HiDPI support
-- TuneIn support
-
-## Depends on
-
-- `gtk3 >= 3.20`
-- `gobject-introspection`
-- `appstream-glib`
-- `gir1.2-gstreamer-1.0 (Debian)`
-- `python3`
-- `libhandy1`
-- `meson >= 0.40`
-- `ninja`
-- `totem-plparser`
-- `python-gst`
-- `python-cairo`
-- `python-gobject`
-- `python-sqlite`
-- `beautifulsoup4`
-
-## Building from Git
+Linux Mint, Ubuntu, Debian: take `canzone_…_all.deb` from the [releases](../../releases) or from [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/), then
 
 ```bash
-$ git clone https://gitlab.gnome.org/World/lollypop.git
-$ cd lollypop
-$ meson builddir --prefix=/usr/local
-# sudo ninja -C builddir install
+sudo apt install ./canzone_1.1.0_all.deb
 ```
 
-### On Debian/Ubuntu
+It was made on Linux Mint 22.3 and has been tried only there so far. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
 
-```bash
-$ git clone https://gitlab.gnome.org/World/lollypop.git
-$ cd lollypop
-# apt-get install meson libglib2.0-dev yelp-tools libgirepository1.0-dev libgtk-3-dev gir1.2-totemplparser-1.0 python-gi-dev
-$ meson builddir --prefix=/usr/local
-# sudo ninja -C builddir install
-```
+Canzone for Android is on its way to Google Play. It is a program of its own, and its code is not in here.
 
-### On Fedora
+## Where it comes from
 
-```bash
-$ git clone https://gitlab.gnome.org/World/lollypop.git
-$ cd lollypop
-# sudo dnf install meson glib2-devel yelp-tools gtk3-devel gobject-introspection-devel python3 pygobject3-devel libsoup-devel
-$ meson builddir --prefix=/usr/local
-# sudo ninja -C builddir install
-```
+Canzone is a changed version of [Lollypop](https://gitlab.gnome.org/World/lollypop) 1.4.49 by Cédric Bellegarde and others. This is a fork with its history: everything up to 1.4.49 is Lollypop's, change by change, under the names of those who made it. Ours begins after that. The window is new: `lollypop/wall_*.py`, with `search_index.py`, `surround.py` and the desktop widget in `desktop-widget/`. The wall's other shapes are drawn by the graphics chip: `wall_shapes.py` holds the sums, `wall_gl.py` the shaders, `wall_space.py` the mouse and the movement. The rest is Lollypop's engine, gone through from end to end for 1.1 and mended in many places; Lollypop's own window and its web services were taken out.
 
-[![Packaging status](https://repology.org/badge/vertical-allrepos/lollypop.svg)](https://repology.org/project/lollypop/versions)
+GNU GPL, version 3 or later; the icons are CC BY-SA 4.0 (`packaging/copyright` says what is whose). Much of the new code was written with an AI, Claude, under a person's direction.
+
+## Building it
+
+`packaging/build.sh` makes `dist/canzone_<version>_all.deb`. It needs `libglib2.0-dev-bin`, `gir1.2-gdkpixbuf-2.0`, `python3-gi`, `python3-pil`, `python3-numpy` and `dpkg`.
+
+To try it without installing: `dev/build.sh`, then `GSETTINGS_SCHEMA_DIR=$PWD/_build/schemas python3 dev/lollypop-run`.
+
+## Something broken, or an idea?
+
+Open an [issue](../../issues), or write to contact@digitalenchanter.org.

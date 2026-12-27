@@ -1,1 +1,0 @@
-option('profile', type : 'string', value : 'stable', description : 'Target profile')

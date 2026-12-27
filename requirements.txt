@@ -1,6 +1,0 @@
-beautifulsoup4
-Pillow
-PyGObject
-pycairo
-textblob
-yt-dlp

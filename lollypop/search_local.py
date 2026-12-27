@@ -12,10 +12,9 @@
 
 from gi.repository import GObject, GLib
 
-from collections import Counter
-
 from lollypop.define import App
-from lollypop.utils import noaccents
+from lollypop.search_index import SearchIndex
+from lollypop.sqlcursor import SqlCursor
 
 
 class LocalSearch(GObject.Object):
@@ -34,6 +33,9 @@ class LocalSearch(GObject.Object):
             Init search
         """
         GObject.Object.__init__(self)
+        self.__index = None
+        App().scanner.connect("updated", self.__on_library_changed)
+        App().scanner.connect("scan-finished", self.__on_library_changed)
 
     def get(self, search, storage_type, cancellable):
         """
@@ -42,167 +44,67 @@ class LocalSearch(GObject.Object):
             @param storage_type as StorageType
             @param cancellable as Gio.Cancellable
         """
-        search = noaccents(search)
-        self.__get_artists(search, storage_type, cancellable)
-        self.__get_albums(search, storage_type, cancellable)
-        self.__get_tracks(search, storage_type, cancellable)
-        GLib.idle_add(self.emit, "finished")
+        def deliver():
+            # All in one go: handed over one by one, each result waits for
+            # the window to redraw, seconds for what was found in 0.1 s
+            if not cancellable.is_cancelled():
+                for (signal, item_ids) in (("match-artist", artist_ids[:25]),
+                                           ("match-album", album_ids[:25]),
+                                           ("match-track", track_ids)):
+                    for item_id in item_ids:
+                        self.emit(signal, item_id, storage_type)
+            self.emit("finished")
+
+        index = self.__index
+        if index is None:
+            index = self.__index = self.__load_index()
+        (artist_ids, album_ids, track_ids, name) =\
+            index.search(search, storage_type)
+        # Ahead of the pictures another page may still be loading
+        GLib.idle_add(deliver, priority=GLib.PRIORITY_DEFAULT)
 
 #######################
 # PRIVATE             #
 #######################
-    def __split_string(self, string):
+    def __load_index(self):
         """
-            Split string for search
-            @param string as str
-            @return str
+            Read the names in the library
+            @return SearchIndex
         """
-        split = []
-        for word in string.split():
-            if len(word) > 2:
-                split.append(word)
-        return split
+        with SqlCursor(App().db) as sql:
+            songs = list(sql.execute(
+                "SELECT tracks.rowid, tracks.album_id, tracks.storage_type,\
+                        tracks.name,\
+                        (SELECT group_concat(artists.name, ' ')\
+                         FROM artists, track_artists\
+                         WHERE track_artists.track_id=tracks.rowid\
+                         AND artists.rowid=track_artists.artist_id),\
+                        albums.name\
+                 FROM tracks, albums\
+                 WHERE albums.rowid=tracks.album_id\
+                 ORDER BY albums.year, albums.name,\
+                          tracks.discnumber, tracks.tracknumber"))
+            albums = list(sql.execute(
+                "SELECT albums.rowid, albums.storage_type, albums.name,\
+                        (SELECT group_concat(artists.name, ' ')\
+                         FROM artists, album_artists\
+                         WHERE album_artists.album_id=albums.rowid\
+                         AND artists.rowid=album_artists.artist_id)\
+                 FROM albums ORDER BY albums.year, albums.name"))
+            artists = {}
+            for (artist_id, storage_type, name) in sql.execute(
+                    "SELECT artists.rowid, albums.storage_type, artists.name\
+                     FROM artists, album_artists, albums\
+                     WHERE album_artists.artist_id=artists.rowid\
+                     AND album_artists.album_id=albums.rowid\
+                     ORDER BY artists.name"):
+                known = artists.get(artist_id, (0, name))[0]
+                artists[artist_id] = (known | storage_type, name)
+        return SearchIndex(songs, albums,
+                           [(i, *values) for (i, values) in artists.items()])
 
-    def __search_tracks(self, search, storage_type, cancellable):
+    def __on_library_changed(self, *ignore):
         """
-            Get tracks for search items
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-            @return [int]
+            Read the names again at the next search
         """
-        tracks = []
-        track_ids = []
-        split = self.__split_string(search)
-        for search_str in [search] + split:
-            tracks += App().tracks.search_performed(search_str, storage_type)
-            tracks += App().tracks.search([search_str], storage_type)
-            if cancellable.is_cancelled():
-                break
-        for (track_id, track_name) in [(track[0], track[1]) for track in tracks]:
-            valid = True
-            no_accents = noaccents(track_name)
-            if not no_accents.startswith(search):
-                for word in split:
-                    if word not in no_accents:
-                        valid = False
-                        break
-            # Start with same word, adding to result
-            else:
-                track_ids.append(track_id)
-            # All words are valid, adding to result
-            if valid:
-                track_ids.append(track_id)
-            # Detect an artist match, adding to result
-            for artist in App().tracks.get_artists(track_id):
-                no_accents = noaccents(artist)
-                for word in split:
-                    if word in no_accents:
-                        track_ids.append(track_id)
-        return track_ids
-
-    def __search_artists(self, search, storage_type, cancellable):
-        """
-            Get artists for search items
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-            @return [int]
-        """
-        artists = []
-        artist_ids = []
-        split = self.__split_string(search)
-        for search_str in [search] + split:
-            artists += App().artists.search([search_str], storage_type)
-            if cancellable.is_cancelled():
-                break
-        for (artist_id, artist_name) in [(artist[0], artist[1]) for artist in artists]:
-            valid = True
-            no_accents = noaccents(artist_name)
-            if not no_accents.startswith(search):
-                for word in split:
-                    if word not in no_accents:
-                        valid = False
-                        break
-            else:
-                artist_ids.append(artist_id)
-            if valid:
-                artist_ids.append(artist_id)
-        return artist_ids
-
-    def __search_albums(self, search, storage_type, cancellable):
-        """
-            Get albums for search items
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-            @return [int]
-        """
-        albums = []
-        album_ids = []
-        split = self.__split_string(search)
-        for search_str in [search] + split:
-            albums += App().albums.search([search_str], storage_type)
-            if cancellable.is_cancelled():
-                break
-        for (album_id, album_name) in [(album[0], album[1]) for album in albums]:
-            valid = True
-            no_accents = noaccents(album_name)
-            if not no_accents.startswith(search):
-                for word in split:
-                    if word not in no_accents:
-                        valid = False
-                        break
-            else:
-                album_ids.append(album_id)
-            if valid:
-                album_ids.append(album_id)
-        return album_ids
-
-    def __get_artists(self, search, storage_type, cancellable):
-        """
-            Get artists for search
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-        """
-        artist_ids = self.__search_artists(search, storage_type, cancellable)
-        counter = Counter(artist_ids)
-        artist_ids = sorted(artist_ids,
-                            key=lambda x: (counter[x], x),
-                            reverse=True)
-        artist_ids = list(dict.fromkeys(artist_ids))
-        for artist_id in artist_ids:
-            GLib.idle_add(self.emit, "match-artist", artist_id, storage_type)
-
-    def __get_albums(self, search, storage_type, cancellable):
-        """
-            Get albums for search
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-        """
-        album_ids = self.__search_albums(search, storage_type, cancellable)
-        counter = Counter(album_ids)
-        album_ids = sorted(album_ids,
-                           key=lambda x: (counter[x], x),
-                           reverse=True)
-        album_ids = list(dict.fromkeys(album_ids))
-        for album_id in album_ids:
-            GLib.idle_add(self.emit, "match-album", album_id, storage_type)
-
-    def __get_tracks(self, search, storage_type, cancellable):
-        """
-            Get tracks for search
-            @param search as str
-            @param storage_type as StorageType
-            @param cancellable as Gio.Cancellable
-        """
-        track_ids = self.__search_tracks(search, storage_type, cancellable)
-        counter = Counter(track_ids)
-        track_ids = sorted(track_ids,
-                           key=lambda x: (counter[x], x),
-                           reverse=True)
-        track_ids = list(dict.fromkeys(track_ids))
-        for track_id in track_ids:
-            GLib.idle_add(self.emit, "match-track", track_id, storage_type)
+        self.__index = None

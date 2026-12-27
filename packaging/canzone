@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+# Canzone, a music player. GNU GPL, version 3 or later.
+import gettext
+import locale
+import os
+import sys
+
+# /usr/bin/canzone -> /usr/share/canzone, or wherever both were put
+PREFIX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SHARE = os.path.join(PREFIX, "share", "canzone")
+sys.path.insert(1, SHARE)
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio  # noqa: E402
+# Before anything else: whoever comes from Lollypop brings the library along
+from lollypop.wall_move import move_in  # noqa: E402
+
+if __name__ == "__main__":
+    try:
+        move_in()
+    except Exception as e:
+        print("Canzone: Lollypop's library didn't come along: %s" % e)
+    locale.textdomain("lollypop")
+    gettext.textdomain("lollypop")
+    Gio.Resource._register(Gio.resource_load(
+        os.path.join(SHARE, "lollypop.gresource")))
+    from lollypop.application import Application
+    from lollypop.wall_theme import IDENTITY, VERSION
+    app = Application(VERSION, SHARE, IDENTITY)
+    if os.environ.get("LOLLY_INSIDE") and os.environ.get("LOLLY_TESTS"):
+        # The project's own tests, from its source: never set in use
+        sys.path.insert(1, os.environ["LOLLY_TESTS"])
+        from gi.repository import GLib
+        from inside import run
+        GLib.timeout_add(2500, run)
+    sys.exit(app.run(sys.argv))

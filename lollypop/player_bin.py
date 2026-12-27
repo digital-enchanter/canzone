@@ -19,7 +19,9 @@ from lollypop.tagreader import TagReader, Discoverer
 from lollypop.player_plugins import PluginsPlayer
 from lollypop.define import GstPlayFlags, App, StorageType, Repeat
 from lollypop.codecs import Codecs
+from lollypop.surround import Feeder, prefer_sturdy_decoder, surround_for
 from lollypop.logger import Logger
+from lollypop.wall_theme import NAME
 from lollypop.objects_track import Track
 from lollypop.utils import emit_signal, get_network_available
 
@@ -41,6 +43,7 @@ class BinPlayer:
         self._current_track = Track()
         self._next_track = Track()
         self._prev_track = Track()
+        prefer_sturdy_decoder()
         self._playbin = self._playbin1 = Gst.ElementFactory.make(
             "playbin", "player")
         self._playbin2 = Gst.ElementFactory.make("playbin", "player")
@@ -53,6 +56,7 @@ class BinPlayer:
             playbin.set_property("buffer-size", 5 << 20)
             playbin.set_property("buffer-duration", 10 * Gst.SECOND)
             playbin.connect("notify::volume", self.__on_volume_changed)
+            playbin.connect("source-setup", self.__on_source_setup)
             playbin.connect("about-to-finish",
                             self._on_stream_about_to_finish)
             bus = playbin.get_bus()
@@ -63,6 +67,7 @@ class BinPlayer:
             bus.connect("message::stream-start", self._on_stream_start)
             bus.connect("message::tag", self._on_bus_message_tag)
         self._start_time = 0
+        self.__surround = None
 
     def load(self, track):
         """
@@ -252,7 +257,12 @@ class BinPlayer:
                 self.__load_from_web(track)
                 return False
             else:
-                self._playbin.set_property("uri", track.uri)
+                surround = surround_for(track.uri)
+                if surround is None:
+                    self._playbin.set_property("uri", track.uri)
+                else:
+                    self.__surround = surround
+                    self._playbin.set_property("uri", "appsrc://")
         except Exception as e:  # Gstreamer error
             Logger.error("BinPlayer::_load_track(): %s" % e)
             return False
@@ -317,7 +327,7 @@ class BinPlayer:
                 self.stop()
             else:
                 (error, parsed) = message.parse_error()
-                App().notify.send("Lollypop", parsed)
+                App().notify.send(NAME, parsed)
                 self.stop()
 
     def _on_bus_eos(self, bus, message):
@@ -361,16 +371,7 @@ class BinPlayer:
             Load track from web
             @param track as Track
         """
-        if get_network_available():
-            self.__cancellable.cancel()
-            self.__cancellable = Gio.Cancellable.new()
-            from lollypop.helper_web import WebHelper
-            helper = WebHelper(track, self.__cancellable)
-            helper.connect("loaded", self.__on_web_helper_loaded,
-                           track, self.__cancellable)
-            helper.load()
-        else:
-            self.skip_album()
+        self.skip_album()
 
     def __get_bin_position(self, playbin):
         """
@@ -394,6 +395,16 @@ class BinPlayer:
                 emit_signal(self, "duration-changed", track.id)
         except Exception as e:
             Logger.error("BinPlayer::__update_current_duration(): %s" % e)
+
+    def __on_source_setup(self, playbin, source):
+        """
+            Give surround sound hidden in a .wav to the player
+            @param playbin as Gst.Bin
+            @param source as Gst.Element
+        """
+        if source.get_factory().get_name() == "appsrc" and\
+                self.__surround is not None:
+            source.lollypop_feeder = Feeder(source, *self.__surround)
 
     def __on_volume_changed(self, playbin, sink):
         """
@@ -422,6 +433,6 @@ class BinPlayer:
         else:
             GLib.idle_add(
                 App().notify.send,
-                "Lollypop",
+                NAME,
                 _("Can't find this track on YouTube"))
             self.next()

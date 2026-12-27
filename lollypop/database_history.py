@@ -22,7 +22,7 @@ class History:
     """
         History manager, allow Lollypop to restore stats when a file is moved
     """
-    __LOCAL_PATH = GLib.get_user_data_dir() + "/lollypop"
+    __LOCAL_PATH = GLib.get_user_data_dir() + "/canzone"
     __DB_PATH = "%s/history.db" % __LOCAL_PATH
     __LIMIT = 1000000  # Delete when limit is reached
     __DELETE = 100     # How many elements to delete

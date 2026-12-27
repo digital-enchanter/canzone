@@ -354,6 +354,51 @@
             <summary>Shuffle tracks</summary>
             <description></description>
         </key>
+        <key type="i" name="cover-pitch">
+            <default>192</default>
+            <summary>How large the covers hang on the wall</summary>
+            <description>From one cover to the next, in pixels.</description>
+        </key>
+        <key type="s" name="wall-shape">
+            <default>'wall'</default>
+            <summary>How the covers hang</summary>
+            <description>"wall", "side", "sphere" or "picture".</description>
+        </key>
+        <key type="b" name="write-names">
+            <default>false</default>
+            <summary>Write names and covers into the music files too</summary>
+            <description>If false they are only kept beside the library.</description>
+        </key>
+        <key type="b" name="song-strip">
+            <default>true</default>
+            <summary>Say which song begins, in a corner of the screen</summary>
+            <description>For a few seconds, while another window is in front.</description>
+        </key>
+        <key type="b" name="phone-sync">
+            <default>false</default>
+            <summary>Keep the phone's playlists and stars the same as here</summary>
+            <description>Whenever the phone is plugged in.</description>
+        </key>
+        <key type="s" name="stage-ground">
+            <default>'cover'</default>
+            <summary>What lies behind the picture when it stands alone</summary>
+            <description>'cover': the same picture, blurred. 'artist': a photograph of the artist.</description>
+        </key>
+        <key type="(ii)" name="finds-size">
+            <default>(780, 560)</default>
+            <summary>How large the search's list is</summary>
+            <description>Its width and height. It keeps them whatever is typed.</description>
+        </key>
+        <key type="b" name="together">
+            <default>false</default>
+            <summary>Stars and playlists the same on all devices</summary>
+            <description>Through a small file per device in the music folder, for whoever keeps that folder the same on all of them.</description>
+        </key>
+        <key type="as" name="left-out-folders">
+            <default>[]</default>
+            <summary>Folders the pages leave out</summary>
+            <description>Folders inside the music folder that are not shown on the pages. The search still finds what is in them.</description>
+        </key>
         <key type="b" name="ignore-symlinks">
             <default>false</default>
             <summary>Ignore internal symlinks</summary>

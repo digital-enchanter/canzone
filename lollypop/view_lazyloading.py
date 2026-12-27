@@ -188,10 +188,14 @@ class LazyLoadingView(View):
             @param values as []
         """
         if values:
-            value = values.pop(0)
-            child = self._get_child(value)
-            if child is not None:
-                self.__lazy_queue.append(child)
+            # Work in short bursts, not one value per redraw: an open window
+            # lays the whole page out again after every step, and a page of
+            # 1400 albums stayed blank for half a minute
+            end = time() + 0.05
+            while values and time() < end:
+                child = self._get_child(values.pop(0))
+                if child is not None:
+                    self.__lazy_queue.append(child)
             GLib.idle_add(self.__add_values, values)
         elif self.__loading_state != LoadingState.RUNNING:
             self.__loading_state = LoadingState.RUNNING

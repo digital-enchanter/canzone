@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.digitalenchanter.Canzone</id>
+  <name>Canzone</name>
+  <summary>Your music as a wall of covers</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="org.digitalenchanter">
+    <name>Digital Enchanter</name>
+  </developer>
+  <description>
+    <p>Canzone hangs your music on a wall. Point at a cover and it grows a little, click it and it plays, with its songs right beside it. One line across the top shows what you played, what plays now and everything that follows, drawn to scale.</p>
+    <ul>
+      <li>A search that is always there and finds artists, albums and songs while you type</li>
+      <li>The wall in other shapes: sideways, all around you on the inside of a sphere, or as one big picture, the cover that plays, made of all the others</li>
+      <li>Only the artwork, filling the window, with its own light behind it or a photograph of the artist</li>
+      <li>Stars on covers and songs, and a page for your favourites</li>
+      <li>Missing covers and names from MusicBrainz, shown to you before anything changes</li>
+      <li>Playlists and stars kept the same on an Android phone</li>
+      <li>DTS surround sound hidden in WAV files plays as music, not as noise</li>
+    </ul>
+    <p>Its engine is Lollypop, by Cédric Bellegarde and others. If you used Lollypop, your library, stars and playlists come along at the first start.</p>
+    <p>Much of Canzone's own code was written with an AI, Claude, under a person's direction.</p>
+  </description>
+  <launchable type="desktop-id">org.digitalenchanter.Canzone.desktop</launchable>
+  <url type="homepage">https://digitalenchanter.org/apps/canzone/</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The wall, with the line across the top</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/wall.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>All around you</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/sphere.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>The cover that plays, made of all covers</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/picture.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>Only the artwork</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/artwork.jpg</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="dark">#23262c</color>
+    <color type="primary" scheme_preference="light">#f4b62c</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-26">
+      <description><p>The first one.</p></description>
+    </release>
+  </releases>
+</component>

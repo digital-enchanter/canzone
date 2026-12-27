@@ -13,7 +13,7 @@
 from gi.repository import GObject
 
 from lollypop.define import StorageType, App
-from lollypop.utils import emit_signal, get_network_available
+from lollypop.utils import emit_signal
 from lollypop.search_local import LocalSearch
 
 
@@ -44,29 +44,6 @@ class Search(GObject.Object):
             @param name as str
         """
         self.__web_search = None
-        if not get_network_available("YOUTUBE"):
-            return
-
-        if name == "SPOTIFY":
-            from lollypop.search_spotify import SpotifySearch
-            self.__web_search = SpotifySearch()
-            self.__connect_search_signals(self.__web_search)
-        elif name == "LASTFM":
-            from lollypop.search_lastfm import LastFMSearch
-            self.__web_search = LastFMSearch()
-            self.__connect_search_signals(self.__web_search)
-        elif name == "MUSICBRAINZ":
-            from lollypop.search_musicbrainz import MusicBrainzSearch
-            self.__web_search = MusicBrainzSearch()
-            self.__connect_search_signals(self.__web_search)
-        elif name == "DEEZER":
-            from lollypop.search_deezer import DeezerSearch
-            self.__web_search = DeezerSearch()
-            self.__connect_search_signals(self.__web_search)
-        elif name == "JAMENDO":
-            from lollypop.search_jamendo import JamendoSearch
-            self.__web_search = JamendoSearch()
-            self.__connect_search_signals(self.__web_search)
 
     def load_tracks(self, album, cancellable):
         """
@@ -74,22 +51,7 @@ class Search(GObject.Object):
             @param album as Album
             @param cancellable as Gio.Cancellable
         """
-        uri = album.uri
-        if not uri:
-            pass
-        elif uri.startswith("mb:"):
-            from lollypop.search_musicbrainz import MusicBrainzSearch
-            MusicBrainzSearch().load_tracks(album, cancellable)
-        elif uri.startswith("dz:"):
-            from lollypop.search_deezer import DeezerSearch
-            DeezerSearch().load_tracks(album, cancellable)
-        elif uri.startswith("jam:"):
-            from lollypop.search_jamendo import JamendoSearch
-            JamendoSearch().load_tracks(album, cancellable)
-        # elif uri.startswith("sp:"): => compatibility
-        else:
-            from lollypop.search_spotify import SpotifySearch
-            SpotifySearch().load_tracks(album, cancellable)
+        emit_signal(self, "finished", True)
 
     def get(self, search, cancellable):
         """

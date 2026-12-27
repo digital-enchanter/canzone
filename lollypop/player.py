@@ -58,6 +58,9 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
         "rate-changed": (GObject.SignalFlags.RUN_FIRST, None, (int, int))
     }
 
+    # Asked by prev() for what really played before; True if it went there
+    go_before = None
+
     def __init__(self):
         """
             Init player
@@ -94,6 +97,8 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
             emit_signal(self, "current-changed")
             if not self.is_playing:
                 self.play()
+        elif self.go_before is not None and self.go_before():
+            pass
         elif self._prev_track.id is not None:
             self.load(self._prev_track)
         else:
@@ -222,6 +227,14 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
             emit_signal(self, "next-changed")
         except Exception as e:
             Logger.error("Player::set_next(): %s" % e)
+
+    def renew_current(self, track):
+        """
+            The song that plays was read again: it has another number now
+            @param track as Track
+        """
+        self._current_track = track
+        self.update_next_prev()
 
     def update_next_prev(self, *ignore):
         """

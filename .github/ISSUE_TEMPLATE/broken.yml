@@ -1,0 +1,23 @@
+name: Something is broken
+description: What happened, and on which Linux
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what came instead? A picture of the window helps.
+    validations:
+      required: true
+  - type: input
+    id: linux
+    attributes:
+      label: Which Linux, and which version of Canzone?
+      placeholder: Linux Mint 22.3, Canzone 1.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What it says in a terminal, if you can
+      description: Leave Canzone with Ctrl+Q, type `canzone` in a terminal, make it happen again and copy what appears there.
+      render: text

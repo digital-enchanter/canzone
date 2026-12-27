@@ -35,7 +35,7 @@ class Playlists(GObject.GObject):
     """
         Playlists manager
     """
-    __LOCAL_PATH = GLib.get_user_data_dir() + "/lollypop"
+    __LOCAL_PATH = GLib.get_user_data_dir() + "/canzone"
     _DB_PATH = "%s/playlists.db" % __LOCAL_PATH
     __gsignals__ = {
         "playlists-added": (GObject.SignalFlags.RUN_FIRST, None, (int,)),

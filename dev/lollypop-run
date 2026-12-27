@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Runs this folder's player from source. Start it with dev/start.sh, which builds first."""
+import gettext
+import locale
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(1, ROOT)
+sys.dont_write_bytecode = True
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio  # noqa: E402
+# Before anything else: whoever comes from Lollypop brings the library along
+from lollypop.wall_move import move_in  # noqa: E402
+try:
+    move_in()
+except Exception as e:
+    print("Canzone: Lollypop's library didn't come along: %s" % e)
+
+locale.bindtextdomain("lollypop", "/usr/share/locale")
+locale.textdomain("lollypop")
+gettext.bindtextdomain("lollypop", "/usr/share/locale")
+gettext.textdomain("lollypop")
+SHARE = os.path.join(ROOT, "_build", "share")
+Gio.Resource._register(Gio.resource_load(os.path.join(SHARE, "lollypop.gresource")))
+if os.environ.get("LOLLY_CLOCK"):
+    exec(open(os.path.join(ROOT, "dev", "clock.py")).read())
+from lollypop.application import Application  # noqa: E402
+from lollypop.wall_theme import IDENTITY, VERSION  # noqa: E402
+
+app = Application(VERSION, SHARE, IDENTITY)
+if os.environ.get("LOLLY_INSIDE"):
+    sys.path.insert(1, os.path.join(ROOT, "dev", "tests"))
+    from inside import run
+    from gi.repository import GLib
+    GLib.timeout_add(2500, run)
+sys.exit(app.run(sys.argv))

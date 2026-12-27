@@ -1,0 +1,41 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Canzone
+Upstream-Contact: Digital Enchanter <contact@digitalenchanter.org>
+Source: https://digitalenchanter.org/apps/canzone/
+Comment: Canzone is a changed version of Lollypop 1.4.49
+ (https://gitlab.gnome.org/World/lollypop), first changed on 26 December 2026.
+ The window is new (the files wall_*.py, search_index.py and surround.py, and
+ the desktop widget); in Lollypop's own files the search, the covers, the
+ player and the reading of the library were changed, and its web services were
+ taken out. Much of the new code was written with an AI, Claude, under a
+ person's direction.
+
+Files: *
+Copyright: 2014-2026 Cédric Bellegarde <cedric.bellegarde@adishatz.org>
+ and the people named in AUTHORS
+License: GPL-3+
+
+Files: lollypop/wall_*.py lollypop/search_index.py lollypop/surround.py desktop-widget/* packaging/*
+Copyright: 2026 Digital Enchanter
+License: GPL-3+
+
+Files: data/icons-wall/*
+Copyright: 2026 Digital Enchanter
+License: CC-BY-SA-4.0
+
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+ .
+ This program is distributed in the hope that it will be useful, but WITHOUT
+ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+ FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+ .
+ On Debian systems, the full text of the GNU General Public License version 3
+ can be found in "/usr/share/common-licenses/GPL-3".
+
+License: CC-BY-SA-4.0
+ Creative Commons Attribution-ShareAlike 4.0 International:
+ https://creativecommons.org/licenses/by-sa/4.0/legalcode

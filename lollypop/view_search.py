@@ -18,7 +18,6 @@ from lollypop.define import App, StorageType
 from lollypop.define import ViewType, MARGIN
 from lollypop.search import Search
 from lollypop.view import View
-from lollypop.utils import sql_escape
 from lollypop.objects_album import Album
 from lollypop.objects_track import Track
 from lollypop.helper_signals import SignalsHelper, signals_map
@@ -257,20 +256,10 @@ class SearchView(View, Gtk.Bin, SignalsHelper):
             @param storage_type as StorageType
         """
         if storage_type & StorageType.SEARCH:
-            artist_match = False
-            album = Album(album_id)
-            if album.artists:
-                artist = sql_escape(album.artists[0])
-                search = sql_escape(self.__current_search)
-                artist_match = artist.find(search) != -1
-            if artist_match:
-                self._on_match_artist(search,
-                                      album.artist_ids[0],
-                                      storage_type)
-            else:
-                self.__stack.current_child.albums_line_view.show()
-                self.__stack.current_child.albums_line_view.add_value(album)
-                self.show_placeholder(False)
+            self.__stack.current_child.albums_line_view.show()
+            self.__stack.current_child.albums_line_view.add_value(
+                Album(album_id))
+            self.show_placeholder(False)
 
     def _on_match_track(self, search, track_id, storage_type):
         """

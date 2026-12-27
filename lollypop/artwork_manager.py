@@ -12,11 +12,36 @@
 
 from gi.repository import Gio, GdkPixbuf, GLib, GObject
 
+from os import replace, unlink
+from os.path import exists
+from threading import get_ident
+
 from PIL import Image, ImageFilter
 
 from lollypop.define import CACHE_PATH
 from lollypop.define import App, StoreExtention, ArtSize, ArtBehaviour
 from lollypop.utils_file import create_dir
+
+
+def write_picture(pixbuf, path, quality=100):
+    """
+        Write a picture so that nobody ever reads half of it: it gets its
+        name when it is complete
+        @param pixbuf as GdkPixbuf.Pixbuf
+        @param path as str
+        @param quality as int/None => jpeg, or None for png
+    """
+    part = "%s.%d-part" % (path, get_ident())
+    try:
+        if quality is None:
+            pixbuf.savev(part, "png", [None], [None])
+        else:
+            pixbuf.savev(part, "jpeg", ["quality"], [str(quality)])
+        replace(part, path)
+    except Exception:
+        if exists(part):
+            unlink(part)
+        raise
 
 
 class ArtworkManager(GObject.GObject):
@@ -49,10 +74,8 @@ class ArtworkManager(GObject.GObject):
             @param pixbuf as GdkPixbuf.Pixbuf
             @param path as str
         """
-        if self.__extension == StoreExtention.PNG:
-            pixbuf.savev(path, "png", [None], [None])
-        else:
-            pixbuf.savev(path, "jpeg", ["quality"], ["100"])
+        write_picture(pixbuf, path,
+                      None if self.__extension == StoreExtention.PNG else 100)
 
     def add_extension(self, path):
         """

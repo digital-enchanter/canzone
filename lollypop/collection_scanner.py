@@ -11,6 +11,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+from datetime import datetime
+
 from gi.repository import GLib, GObject, Gio, Gtk
 
 from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_NAME, \
@@ -21,7 +23,6 @@ from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_NAME, \
                               FILE_ATTRIBUTE_TIME_MODIFIED,\
                               FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE
 
-from gettext import gettext as _
 from time import time, sleep
 from urllib.parse import urlparse
 from multiprocessing import cpu_count
@@ -32,7 +33,9 @@ from lollypop.define import App, ScanType, Type, StorageType, ScanUpdate
 from lollypop.define import FileType
 from lollypop.sqlcursor import SqlCursor
 from lollypop.tagreader import TagReader, Discoverer
+from lollypop import wall_names
 from lollypop.logger import Logger
+from lollypop.wall_theme import NAME
 from lollypop.database_history import History
 from lollypop.objects_track import Track
 from lollypop.utils_file import is_audio, is_pls, get_mtime, get_file_type
@@ -71,6 +74,7 @@ class CollectionScanner(GObject.GObject, TagReader):
         self.__notified_ids = []
         self.__pending_new_artist_ids = []
         self.__history = History()
+        self.kept_dates = {}
         self.__progress_total = 1
         self.__progress_count = 0
         self.__progress_fraction = 0
@@ -506,7 +510,7 @@ class CollectionScanner(GObject.GObject, TagReader):
                 scan_type, uris)
             if len(uris) != len(streams) and not files:
                 self.__flatpak_migration()
-                App().notify.send("Lollypop",
+                App().notify.send(NAME,
                                   _("Scan disabled, missing collection"))
                 App().settings.set_value("flatpak-access-migration",
                                          GLib.Variant("b", True))
@@ -616,7 +620,8 @@ class CollectionScanner(GObject.GObject, TagReader):
                     if mtime > db_mtime:
                         # Do not use mtime if not intial scan
                         if db_mtimes:
-                            mtime = int(time())
+                            # A song only named anew keeps its old date
+                            mtime = self.kept_dates.pop(uri, int(time()))
                         self.__tags[uri] = self.__get_tags(discoverer,
                                                            uri, mtime)
                         self.__progress_count += 1
@@ -756,7 +761,7 @@ class CollectionScanner(GObject.GObject, TagReader):
         else:
             (track_pop, track_rate, track_ltime,
              album_mtime, track_loved, album_loved,
-             album_pop, album_rate) = self.del_from_db(uri, False)
+             album_pop, album_rate) = self.del_from_db(uri, True)
 
         Logger.debug("CollectionScanner::add2db(): Read tags")
         title = self.get_title(tags, name)
@@ -768,6 +773,15 @@ class CollectionScanner(GObject.GObject, TagReader):
         aa_sortnames = self.get_album_artist_sortnames(tags)
         album_artists = self.get_album_artists(tags)
         album_name = self.get_album_name(tags)
+        # What someone put right counts more than what the file says
+        right = wall_names.names.get(uri, {})
+        title = right.get("name") or title
+        if right.get("artists"):
+            artists = right["artists"]
+            a_sortnames = aa_sortnames = ""
+        if right.get("album"):
+            album_name = right["album"]
+            album_artists = right.get("artists") or album_artists
         album_synced = 0
         mb_album_id = self.get_mb_album_id(tags)
         mb_track_id = self.get_mb_track_id(tags)
@@ -792,6 +806,11 @@ class CollectionScanner(GObject.GObject, TagReader):
             (year, timestamp) = (original_year, original_timestamp)
         elif original_year is None:
             (original_year, original_timestamp) = (year, timestamp)
+        if right.get("year"):
+            (year, timestamp) = (right["year"], int(datetime(
+                right["year"], 1, 1).timestamp()))
+            (original_year, original_timestamp) = (year, timestamp)
+        tracknumber = right.get("number") or tracknumber
         # If no artists tag, use album artist
         if artists == "":
             artists = album_artists
@@ -805,7 +824,7 @@ class CollectionScanner(GObject.GObject, TagReader):
             artists += ";%s" % composers if composers != "" else ""
             artists += ";%s" % remixers if remixers != "" else ""
         if artists == "":
-            artists = _("Unknown")
+            artists = "Unknown"
         # Reset album tags if we found a compilation
         if compilation:
             album_artists = ""

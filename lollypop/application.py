@@ -23,12 +23,12 @@ GstPbutils.pb_utils_init()
 
 from threading import current_thread
 from pickle import dump
+from traceback import print_exc
 from signal import signal, SIGINT, SIGTERM
 
 from lollypop.utils import init_proxy_from_gnome
 from lollypop.application_actions import ApplicationActions
 from lollypop.application_cmdline import ApplicationCmdline
-from lollypop.utils_file import install_youtube_dl
 from lollypop.define import LOLLYPOP_DATA_PATH, StorageType
 from lollypop.database import Database
 from lollypop.player import Player
@@ -50,6 +50,8 @@ from lollypop.playlists import Playlists
 from lollypop.helper_task import TaskHelper
 from lollypop.helper_art import ArtHelper
 from lollypop.collection_scanner import CollectionScanner
+from lollypop.wall_move import move_settings
+from lollypop.wall_theme import IDENTITY, NAME
 
 
 class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
@@ -84,7 +86,7 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         (self.__proxy_host, self.__proxy_port) = init_proxy_from_gnome()
         GLib.setenv("PULSE_PROP_media.role", "music", True)
         GLib.setenv("PULSE_PROP_application.icon_name",
-                    app_id, True)
+                    IDENTITY, True)
         # Flatpak hacks
         if GLib.file_test("/app", GLib.FileTest.EXISTS):
             # Set /tmp for GLib, /tmp not accessible in flatpak
@@ -97,8 +99,9 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         self.__fs_window = None
         settings = Gio.Settings.new("org.gnome.desktop.interface")
         self.animations = settings.get_value("enable-animations").get_boolean()
-        GLib.set_application_name("Lollypop")
-        GLib.set_prgname("org.gnome.Lollypop")
+        GLib.set_application_name(NAME)
+        GLib.set_prgname(IDENTITY)
+        Gdk.set_program_class(IDENTITY)
         self.connect("activate", self.__on_activate)
         self.connect("shutdown", lambda a: self.__save_state())
         if GLib.environ_getenv(GLib.get_environ(), "DEBUG_LEAK") is not None:
@@ -110,6 +113,10 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             Init main application
         """
         self.settings = Settings.new()
+        try:
+            move_settings(self.settings, self.__data_dir)
+        except Exception as e:
+            Logger.error("Application::init(): %s" % e)
         # Mount enclosing volume as soon as possible
         uris = self.settings.get_music_uris()
         try:
@@ -176,11 +183,6 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
                 self.system_supports_color_schemes = True
                 manager.set_color_scheme(Handy.ColorScheme.PREFER_LIGHT)
         ApplicationActions.__init__(self)
-        monitor = Gio.NetworkMonitor.get_default()
-        if monitor.get_network_available() and\
-                not monitor.get_network_metered() and\
-                self.settings.get_value("recent-youtube-dl"):
-            self.task_helper.run(install_youtube_dl)
 
     def do_startup(self):
         """
@@ -189,11 +191,21 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         Gtk.Application.do_startup(self)
         Handy.init()
         if self.__window is None:
-            from lollypop.window import Window
             self.init()
-            self.__window = Window()
+            try:
+                from lollypop.wall_window import WallWindow
+                self.__window = WallWindow()
+                self.__window.setup()
+            except Exception as e:
+                # Music before beauty: the old window still works
+                Logger.error("Application::do_startup(): %s" % e)
+                print_exc()
+                from lollypop.window import Window
+                if self.__window is not None:
+                    self.__window.destroy()
+                self.__window = Window()
+                self.__window.setup()
             self.__window.connect("delete-event", self.__hide_on_delete)
-            self.__window.setup()
             self.__window.show()
             self.player.restore_state()
 

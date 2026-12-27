@@ -1,0 +1,226 @@
+# This file is part of our own version of Lollypop, started 26 Dec 2026.
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+
+import cairo
+from gi.repository import Gdk, GLib, Gtk
+
+from lollypop.define import App
+from lollypop.wall_theme import ease, now, rgb, rounded, tone, write
+
+WIDE = 356
+HIGH = 72
+EDGE = 22         # from the screen's edge
+AROUND = 26       # room for its shadow
+COME_MS = 240
+GO_MS = 380
+STAY_MS = 4200
+
+
+class Strip(Gtk.Window):
+    """
+        Says which song begins, in a corner of the screen, and is gone after
+        a few seconds. It is no notification: nothing of it stays anywhere.
+        It keeps away while the player itself is in front, or while a film or
+        a game fills the screen
+    """
+
+    def __init__(self, covers):
+        """
+            Init strip
+            @param covers as Covers
+        """
+        Gtk.Window.__init__(self, type=Gtk.WindowType.POPUP)
+        self.__covers = covers
+        self.__song = ("", "", None)
+        self.__came = 0
+        self.__goes = 0
+        self.__is_pointed = False
+        self.__timeout_id = None
+        self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        self.set_accept_focus(False)
+        self.set_app_paintable(True)
+        self.set_default_size(WIDE + 2 * AROUND, HIGH + 2 * AROUND)
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.add_events(Gdk.EventMask.BUTTON_RELEASE_MASK |
+                        Gdk.EventMask.ENTER_NOTIFY_MASK |
+                        Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect("draw", self.__on_draw)
+        self.connect("enter-notify-event", self.__on_cross, True)
+        self.connect("leave-notify-event", self.__on_cross, False)
+        self.connect("button-release-event", self.__on_release)
+        covers.connect("loaded", self.__on_loaded)
+
+    def say(self, name, artists, key):
+        """
+            Show a song, if this is the moment for it
+            @param name as str
+            @param artists as str
+            @param key as str/None => whose picture
+            @return bool
+        """
+        window = App().main_window
+        if not App().settings.get_value("song-strip") or window.is_active():
+            return False
+        if "Wayland" in type(self.get_display()).__name__:
+            # There a program can't say where its window goes. A
+            # notification then, taken back after some seconds
+            App().notify.send_track(App().player.current_track)
+            return True
+        if is_screen_filled(self):
+            return False
+        self.__song = (name, artists, key)
+        if not self.get_visible() or self.__goes:
+            self.__came = now()
+        self.__goes = 0
+        self.__place()
+        self.show()
+        self.__follow()
+        self.__stay()
+        self.queue_draw()
+        return True
+
+    def leave(self):
+        """
+            Go, gently
+        """
+        if self.get_visible() and not self.__goes:
+            self.__goes = now()
+            self.__follow()
+
+#######################
+# PRIVATE             #
+#######################
+    def __place(self):
+        """
+            In the lower right corner of the screen one works on, above the
+            panel
+        """
+        display = self.get_display()
+        (screen, x, y) = display.get_default_seat().get_pointer()\
+            .get_position()
+        area = display.get_monitor_at_point(x, y).get_workarea()
+        self.move(area.x + area.width - WIDE - EDGE - AROUND,
+                  area.y + area.height - HIGH - EDGE - AROUND)
+
+    def __stay(self):
+        if self.__timeout_id is not None:
+            GLib.source_remove(self.__timeout_id)
+        self.__timeout_id = GLib.timeout_add(STAY_MS, self.__on_time)
+
+    def __on_time(self):
+        self.__timeout_id = None
+        if not self.__is_pointed:
+            self.leave()
+        return False
+
+    def __follow(self):
+        self.add_tick_callback(self.__on_tick)
+
+    def __on_tick(self, *ignore):
+        self.queue_draw()
+        if self.__goes and now() - self.__goes > GO_MS:
+            self.__goes = 0
+            self.hide()
+            return False
+        return bool(self.__goes) or now() - self.__came < COME_MS + 40
+
+    def __on_cross(self, widget, event, is_pointed):
+        """
+            Looked at, it stays
+        """
+        self.__is_pointed = is_pointed
+        if is_pointed:
+            self.get_window().set_cursor(Gdk.Cursor.new_from_name(
+                self.get_display(), "pointer"))
+        else:
+            self.__stay()
+
+    def __on_release(self, widget, event):
+        self.leave()
+        App().main_window.present_with_time(event.time)
+        return True
+
+    def __on_loaded(self, covers, key):
+        if key == self.__song[2] and self.get_visible():
+            self.queue_draw()
+
+    def __on_draw(self, widget, cr):
+        """
+            Draw the strip
+            @param widget as Gtk.Widget
+            @param cr as cairo.Context
+        """
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        t = ease((now() - self.__came) / COME_MS)
+        alpha = t if not self.__goes else\
+            1 - ease((now() - self.__goes) / GO_MS)
+        if alpha <= 0:
+            return True
+        (name, artists, key) = self.__song
+        cover = self.__covers.get(key) if key else None
+        cr.push_group()
+        cr.translate(AROUND, AROUND + 14 * (1 - t))
+        for i in range(AROUND - 6):
+            rounded(cr, -i, -i + 4, WIDE + 2 * i, HIGH + 2 * i, 8 + i)
+            cr.set_source_rgba(0, 0, 0,
+                               0.24 * (1 - i / (AROUND - 6)) ** 2)
+            cr.set_line_width(2)
+            cr.stroke()
+        rounded(cr, 0, 0, WIDE, HIGH, 8)
+        cr.clip()
+        cr.set_source_rgb(*tone(cover.color if cover else "#4a5568", 0.17,
+                                0.36))
+        cr.paint()
+        if cover is not None:
+            cr.save()
+            cr.rectangle(0, 0, HIGH, HIGH)
+            cr.clip()
+            cr.scale(HIGH / cover.size, HIGH / cover.size)
+            cr.set_source_surface(cover.surface, 0, 0)
+            cr.get_source().set_filter(cairo.FILTER_GOOD)
+            cr.paint()
+            cr.restore()
+        else:
+            cr.rectangle(0, 0, HIGH, HIGH)
+            cr.set_source_rgba(*rgb("#ffffff"), 0.06)
+            cr.fill()
+        left = HIGH + 16
+        write(self, cr, name, left, 17 if artists else 26,
+              WIDE - left - 16, 15, "#ffffff", True)
+        write(self, cr, artists, left, 40, WIDE - left - 16, 13, "#d0d4da")
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(alpha)
+        return True
+
+
+def is_screen_filled(widget):
+    """
+        True if the window in front fills its whole screen: a film, a game,
+        a slide show
+        @param widget as Gtk.Widget
+        @return bool
+    """
+    display = widget.get_display()
+    try:
+        front = widget.get_screen().get_active_window()
+        if front is None:
+            return False
+        frame = front.get_frame_extents()
+        whole = display.get_monitor_at_window(front).get_geometry()
+        return (frame.width, frame.height) == (whole.width, whole.height)
+    except (AttributeError, TypeError):
+        return False

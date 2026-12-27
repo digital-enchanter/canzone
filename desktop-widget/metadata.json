@@ -1,0 +1,9 @@
+{
+    "uuid": "canzone@digitalenchanter.org",
+    "name": "Canzone",
+    "description": "What plays and what follows, from the Canzone music player.",
+    "icon": "org.digitalenchanter.Canzone",
+    "version": "1.0",
+    "prevent-decorations": true,
+    "max-instances": "1"
+}

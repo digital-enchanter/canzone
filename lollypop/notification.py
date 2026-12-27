@@ -10,10 +10,11 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from gi.repository import Gdk, GLib, Gio
+from gi.repository import GLib, Gio
 from gettext import gettext as _
 
-from lollypop.define import App, ArtSize, Notifications
+from lollypop.define import App, ArtSize
+from lollypop.wall_theme import IDENTITY
 
 
 class NotificationManager:
@@ -26,7 +27,8 @@ class NotificationManager:
             Init notification object with lollypop infos
         """
         self.__notification_timeout_id = None
-        App().player.connect("current-changed", self.__on_current_changed)
+        # A new song is said by wall_strip.py: a notification for each one
+        # filled the desktop's list of them
         self.__notification = Gio.Notification.new("")
         self.__action = Gio.Notification.new("")
         self.__action.add_button_with_target(
@@ -43,19 +45,14 @@ class NotificationManager:
             Send a message about track
             @param track as Track
         """
-        if App().settings.get_enum("notifications") == Notifications.NONE:
-            return
-        state = App().window.get_window().get_state()
-        if track.id is None or\
-                state & Gdk.WindowState.FOCUSED or\
-                App().is_fullscreen:
+        if track.id is None:
             return
 
         cover_path = App().album_art.get_cache_path(track.album,
                                                     ArtSize.BIG,
                                                     ArtSize.BIG)
         if cover_path is None:
-            icon = Gio.Icon.new_for_string("org.gnome.Lollypop-symbolic")
+            icon = Gio.Icon.new_for_string(IDENTITY)
         else:
             f = Gio.File.new_for_path(cover_path)
             icon = Gio.FileIcon.new(f)
@@ -92,12 +89,3 @@ class NotificationManager:
         """
         self.__notification_timeout_id = None
         App().withdraw_notification("current-changed")
-
-    def __on_current_changed(self, player):
-        """
-            Send notification with track_id infos
-            @param player Player
-        """
-        if App().settings.get_enum("notifications") != Notifications.ALL:
-            return
-        self.send_track(player.current_track)

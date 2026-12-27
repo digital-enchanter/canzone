@@ -1,0 +1,5 @@
+{
+    "width": {"type": "spinbutton", "default": 400, "min": 300, "max": 900, "step": 10, "units": "px", "description": "Width"},
+    "background-opacity": {"type": "scale", "default": 80, "min": 0, "max": 100, "step": 5, "description": "How dark the ground is (%)"},
+    "minutes": {"type": "spinbutton", "default": 14, "min": 5, "max": 60, "step": 1, "units": "min", "description": "How much of what follows fits on the line"}
+}

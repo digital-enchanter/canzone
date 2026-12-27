@@ -12,6 +12,7 @@
 
 from gi.repository import Gio, GLib, Gtk
 
+from lollypop.wall_theme import NAME
 from lollypop.define import App, ScanType, Type, LovedFlags
 
 
@@ -247,6 +248,10 @@ class ApplicationActions:
             @param action as Gio.SimpleAction
             @param value as GLib.Variant
         """
+        if hasattr(App().window, "show_settings"):
+            App().window.show_settings()
+            return
+
         def do():
             from lollypop.dialog_settings import SettingsDialog
             dialog = SettingsDialog()
@@ -349,7 +354,7 @@ class ApplicationActions:
                     heart = "❤"
                 else:
                     heart = "♡"
-                App().notify.send("Lollypop", "%s - %s: %s" %
+                App().notify.send(NAME, "%s - %s: %s" %
                                   (", ".join(track.artists),
                                    track.name,
                                    heart))

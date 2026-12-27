@@ -18,22 +18,23 @@ from gi.repository import Gio, GLib
 
 App = Gio.Application.get_default
 
-LASTFM_API_KEY = "7a9619a850ccf7377c46cf233c51e3c6"
-LASTFM_API_SECRET = "9254319364d73bec6c59ace485a95c98"
+# These keys belong to Lollypop's author; the services they opened are gone here
+LASTFM_API_KEY = ""
+LASTFM_API_SECRET = ""
 
-DISCOGS_API_KEY = "vcKgyONtKsaQZLvpUfOU"
-DISCOGS_API_SECRET = "SmWphfGWALsmDnoyhPuQlDDQEIvFJuPM"
+DISCOGS_API_KEY = ""
+DISCOGS_API_SECRET = ""
 
-GOOGLE_API_ID = "015987506728554693370:waw3yqru59a"
+GOOGLE_API_ID = ""
 
 MARGIN_BIG = 30
 MARGIN = 15
 MARGIN_MEDIUM = 10
 MARGIN_SMALL = 5
 
-LOLLYPOP_DATA_PATH = GLib.get_user_data_dir() + "/lollypop"
+LOLLYPOP_DATA_PATH = GLib.get_user_data_dir() + "/canzone"
 # All cache goes here
-CACHE_PATH = GLib.get_user_cache_dir() + "/lollypop"
+CACHE_PATH = GLib.get_user_cache_dir() + "/canzone"
 # Stores for albums
 ALBUMS_PATH = LOLLYPOP_DATA_PATH + "/albums"
 ALBUMS_WEB_PATH = LOLLYPOP_DATA_PATH + "/albums_web"
@@ -281,7 +282,7 @@ UTF_8_ENCODING = b"\x03"
 """Byte code for UTF-8 (Not supported in ID3 versions < 2.4)"""
 
 
-SPOTIFY_CLIENT_ID = "0b144843878a46b2b12e0958c342c3ac"
-SPOTIFY_SECRET = "265ab8e057684f1b9e69e0c58f4881c1"
-AUDIODB_CLIENT_ID = "195003"
-FANARTTV_ID = "1cb10bc910c8d4fc34e0c78ac4e8ef46"
+SPOTIFY_CLIENT_ID = ""
+SPOTIFY_SECRET = ""
+AUDIODB_CLIENT_ID = ""
+FANARTTV_ID = ""

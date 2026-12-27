@@ -13,7 +13,6 @@
 from gi.repository import Gst, GstPbutils, GLib, Gio
 
 from re import match
-from gettext import gettext as _
 
 from lollypop.define import App
 from lollypop.logger import Logger
@@ -88,7 +87,7 @@ class TagReader:
             @return string like "artist1;artist2;..."
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         return self.__get(tags, ["artist"])
 
     def get_composers(self, tags):
@@ -98,7 +97,7 @@ class TagReader:
             @return string like "composer1;composer2;..."
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         return self.__get(tags, ["composer"])
 
     def get_conductors(self, tags):
@@ -108,7 +107,7 @@ class TagReader:
             @return string like "conductor1;conductor2;..."
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         return self.__get(tags, ["conductor"])
 
     def get_mb_id(self, tags, name):
@@ -171,7 +170,7 @@ class TagReader:
             @return string like "performer1;performer2;..."
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         return self.__get(tags, ["performer"])
 
     def get_artist_sortnames(self, tags):
@@ -201,7 +200,7 @@ class TagReader:
             @return artist sort names as "str,str"
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         remixers = self.__get(tags, ["interpreted-by"])
         if not remixers:
             remixers = self.__get_extended(tags, ["REMIXER"])
@@ -214,7 +213,7 @@ class TagReader:
             @return album artist as string or None
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         return self.__get(tags, ["album-artist"])
 
     def get_album_name(self, tags):
@@ -224,10 +223,10 @@ class TagReader:
             @return album name as string
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         album = self.__get(tags, ["album"])
         if not album:
-            album = _("Unknown")
+            album = "Unknown"
         return album
 
     def get_genres(self, tags):
@@ -237,10 +236,10 @@ class TagReader:
             @return string like "genre1;genre2;..."
         """
         if tags is None:
-            return _("Unknown")
+            return "Unknown"
         genres = self.__get(tags, ["genre"])
         if not genres:
-            genres = _("Unknown")
+            genres = "Unknown"
         return genres
 
     def get_discname(self, tags):

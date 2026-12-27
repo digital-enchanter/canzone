@@ -66,42 +66,6 @@ class AutoSimilarPlayer:
             [Track(track_id) for track_id in track_ids], False)
         self.play_albums(albums)
 
-    def play_radio_from_spotify(self, artist_ids):
-        """
-            Play a radio from the Spotify for artist ids
-            @param artist_ids as [int]
-        """
-        self.__play_radio_common()
-        if get_network_available("SPOTIFY") and\
-                get_network_available("YOUTUBE"):
-            from lollypop.similars_spotify import SpotifySimilars
-            similars = SpotifySimilars()
-            self.__load_similars(similars, artist_ids)
-
-    def play_radio_from_lastfm(self, artist_ids):
-        """
-            Play a radio from the Last.fm for artist ids
-            @param artist_ids as [int]
-        """
-        self.__play_radio_common()
-        if get_network_available("LASTFM") and\
-                get_network_available("YOUTUBE"):
-            from lollypop.similars_lastfm import LastFMSimilars
-            similars = LastFMSimilars()
-            self.__load_similars(similars, artist_ids)
-
-    def play_radio_from_deezer(self, artist_ids):
-        """
-            Play a radio from the Last.fm for artist ids
-            @param artist_ids as [int]
-        """
-        self.__play_radio_common()
-        if get_network_available("DEEZER") and\
-                get_network_available("YOUTUBE"):
-            from lollypop.similars_deezer import DeezerSimilars
-            similars = DeezerSimilars()
-            self.__load_similars(similars, artist_ids)
-
     def play_radio_from_loved(self, artist_ids):
         """
             Play a radio from artists loved tracks

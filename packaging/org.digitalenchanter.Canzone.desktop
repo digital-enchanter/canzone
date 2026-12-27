@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Canzone
+GenericName=Music player
+Comment=Your music as a wall of covers
+Exec=canzone %U
+Icon=org.digitalenchanter.Canzone
+Terminal=false
+Categories=AudioVideo;Audio;Player;GTK;
+Keywords=music;songs;player;audio;covers;albums;lollypop;
+StartupNotify=true
+StartupWMClass=org.digitalenchanter.Canzone
+MimeType=audio/aac;audio/mp4;audio/mpeg;audio/ogg;audio/flac;audio/x-flac;audio/mp3;audio/x-mp3;audio/m4a;audio/x-m4a;audio/x-wav;audio/x-opus+ogg;audio/x-vorbis+ogg;

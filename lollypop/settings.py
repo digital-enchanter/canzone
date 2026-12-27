@@ -30,7 +30,7 @@ class Settings(Gio.Settings):
         """
             Return a new Settings object
         """
-        settings = Gio.Settings.new("org.gnome.Lollypop")
+        settings = Gio.Settings.new("org.digitalenchanter.Canzone")
         settings.__class__ = Settings
         return settings
 
@@ -43,9 +43,14 @@ class Settings(Gio.Settings):
         if not uris:
             filename = GLib.get_user_special_dir(
                 GLib.UserDirectory.DIRECTORY_MUSIC)
+            # Not every desktop says where music lies
+            home = GLib.get_home_dir() + "/Music"
+            if not filename and GLib.file_test(home,
+                                               GLib.FileTest.IS_DIR):
+                filename = home
             if filename:
                 uris = [GLib.filename_to_uri(filename)]
             else:
                 Logger.info("You need to add a music uri"
-                            " to org.gnome.Lollypop in dconf")
+                            " to org.digitalenchanter.Canzone in dconf")
         return list(uris)

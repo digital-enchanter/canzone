@@ -21,6 +21,7 @@ from random import randint
 from lollypop.logger import Logger
 from lollypop.define import App, ArtSize, Repeat, Notifications
 from lollypop.objects_track import Track
+from lollypop.wall_theme import IDENTITY, NAME
 
 from time import time
 
@@ -170,7 +171,7 @@ class MPRIS(Server):
     __MPRIS_IFACE = "org.mpris.MediaPlayer2"
     __MPRIS_PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
     __MPRIS_RATINGS_IFACE = "org.mpris.MediaPlayer2.ExtensionSetRatings"
-    __MPRIS_LOLLYPOP = "org.mpris.MediaPlayer2.Lollypop"
+    __MPRIS_LOLLYPOP = "org.mpris.MediaPlayer2." + NAME
     __MPRIS_PATH = "/org/mpris/MediaPlayer2"
 
     def __init__(self, app):
@@ -269,9 +270,9 @@ class MPRIS(Server):
         elif property_name in ["Rate", "MinimumRate", "MaximumRate"]:
             return GLib.Variant("d", 1.0)
         elif property_name == "Identity":
-            return GLib.Variant("s", "Lollypop")
+            return GLib.Variant("s", NAME)
         elif property_name == "DesktopEntry":
-            return GLib.Variant("s", "org.gnome.Lollypop")
+            return GLib.Variant("s", IDENTITY)
         elif property_name == "SupportedUriSchemes":
             return GLib.Variant("as", ["file", "http"])
         elif property_name == "SupportedMimeTypes":

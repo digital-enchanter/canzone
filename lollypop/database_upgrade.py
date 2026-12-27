@@ -654,7 +654,7 @@ class DatabaseAlbumsUpgrade(DatabaseUpgrade):
             Delete history database related to upgrade 30
         """
         try:
-            LOCAL_PATH = GLib.get_user_data_dir() + "/lollypop"
+            LOCAL_PATH = GLib.get_user_data_dir() + "/canzone"
             DB_PATH = "%s/history.db" % LOCAL_PATH
             f = Gio.File.new_for_path(DB_PATH)
             f.delete(None)

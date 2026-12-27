@@ -10,12 +10,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from gi.repository import GLib
-
-# from lollypop.utils import get_network_available
-from lollypop.define import NetworkAccessACL, App, Type
-from lollypop.ws_token import TokenWebService
-from lollypop.logger import Logger
+from lollypop.define import App
 
 
 class DirectorWebService:
@@ -27,7 +22,7 @@ class DirectorWebService:
         """
             Init object
         """
-        self.__token_ws = TokenWebService()
+        self.__token_ws = None
         self.__collection_ws = None
         self.__lastfm_ws = None
         self.__librefm_ws = None
@@ -40,16 +35,10 @@ class DirectorWebService:
 
     def start(self):
         """
-            Start all web services
+            Lollypop's web services started here
         """
-        if not App().settings.get_value("network-access"):
-            network_acl = 0
-        else:
-            network_acl = App().settings.get_value(
-                "network-access-acl").get_int32()
-        self.__handle_collection(network_acl)
-        self.__handle_lastfm(network_acl)
-        self.__handle_listenbrainz(network_acl)
+        # None: what somebody listens to is told to nobody, also not to
+        # ListenBrainz for those who had Lollypop do it
 
     def stop(self):
         """
@@ -111,76 +100,6 @@ class DirectorWebService:
 #######################
 # PRIVATE             #
 #######################
-    def __handle_collection(self, acl):
-        """
-            Start/stop collection based on acl
-            @param acl as int
-        """
-        show_album_lists = App().settings.get_value("shown-album-lists")
-        if Type.SUGGESTIONS not in show_album_lists:
-            return
-        start = acl & NetworkAccessACL["YOUTUBE"] and\
-            acl & NetworkAccessACL["DATA"]
-        if start and self.__collection_ws is None:
-            from lollypop.ws_collection import CollectionWebService
-            self.__collection_ws = CollectionWebService()
-            Logger.info("Collection web service started")
-            self.__collection_ws.start()
-            if self.__spotify_timeout_id is None:
-                self.__spotify_timeout_id = GLib.timeout_add_seconds(
-                    3600, self.__collection_ws.start)
-        elif not start and self.__collection_ws is not None:
-            if self.__spotify_timeout_id is not None:
-                GLib.source_remove(self.__spotify_timeout_id)
-                self.__spotify_timeout_id = None
-            self.__collection_ws.stop()
-            self.__collection_ws = None
-            Logger.info("Collection web service stopping")
-
-    def __handle_lastfm(self, acl):
-        """
-            Start/stop Last.fm based on acl
-            @param acl as int
-        """
-        start = acl & NetworkAccessACL["LASTFM"]
-        if start and self.__lastfm_ws is None:
-            from lollypop.ws_lastfm import LastFMWebService
-            self.__lastfm_ws = LastFMWebService("LASTFM")
-            self.__lastfm_ws.start()
-            Logger.info("Last.fm web service started")
-        elif not start and self.__lastfm_ws is not None:
-            self.__lastfm_ws = None
-            Logger.info("Last.fm web service stopping")
-        start = acl & NetworkAccessACL["LIBREFM"]
-        if start and self.__librefm_ws is None:
-            from lollypop.ws_lastfm import LastFMWebService
-            self.__librefm_ws = LastFMWebService("LIBREFM")
-            self.__librefm_ws.start()
-            Logger.info("Libre.fm web service started")
-        elif not start and self.__librefm_ws is not None:
-            self.__librefm_ws = None
-            Logger.info("Libre.fm web service stopping")
-
-    def __handle_listenbrainz(self, acl):
-        """
-            Start/stop ListenBrainz based on acl
-            @param acl as int
-        """
-        start = acl & NetworkAccessACL["MUSICBRAINZ"]
-        if start and self.__listenbrainz_ws is None:
-            from lollypop.ws_listenbrainz import ListenBrainzWebService
-            self.__listenbrainz_ws = ListenBrainzWebService()
-            self.__listenbrainz_ws.start()
-            App().settings.bind("listenbrainz-user-token",
-                                self.__listenbrainz_ws,
-                                "user_token", 0)
-            Logger.info("ListenBrainz web service started")
-        elif not start and self.__listenbrainz_ws is not None:
-            App().settings.unbind(self.__listenbrainz_ws,
-                                  "listenbrainz-user-token")
-            self.__listenbrainz_ws = None
-            Logger.info("ListenBrainz web service stopping")
-
     def __on_network_access_acl_changed(self, *ignore):
         """
             Update available webservices

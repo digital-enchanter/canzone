@@ -209,6 +209,11 @@ def get_network_available(acl_name=""):
     """
     if not App().settings.get_value("network-access"):
         return False
+    elif acl_name not in ("", "MUSICBRAINZ", "WIKIPEDIA"):
+        # Services that need an account or a key, or play from video sites;
+        # and "DATA", what Lollypop fetched by itself for every album and
+        # artist it showed
+        return False
     elif acl_name == "":
         return Gio.NetworkMonitor.get_default().get_network_available()
     else:

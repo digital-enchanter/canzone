@@ -21,11 +21,51 @@ from lollypop.tagreader import Discoverer
 from lollypop.artwork_manager import ArtworkManager
 from lollypop.artwork_downloader_album import AlbumArtworkDownloader
 from lollypop.logger import Logger
+from lollypop.wall_theme import NAME
 from lollypop.define import CACHE_PATH, ALBUMS_WEB_PATH, ALBUMS_PATH
 from lollypop.define import ArtSize, StorageType
 from lollypop.define import App, StoreExtention, ArtBehaviour
 from lollypop.utils import emit_signal
 from lollypop.utils_file import create_dir, is_readonly
+from lollypop.wall_names import picture_of
+
+
+def without_bars(pixbuf):
+    """
+        Cut the black bars above, below and beside a video's picture
+        @param pixbuf as GdkPixbuf.Pixbuf
+        @return GdkPixbuf.Pixbuf
+    """
+    fine = 72
+    small = pixbuf.scale_simple(fine, fine, GdkPixbuf.InterpType.BILINEAR)
+    (data, stride, step) = (small.get_pixels(), small.get_rowstride(),
+                            small.get_n_channels())
+    light = [[max(data[y * stride + x * step:y * stride + x * step + 3])
+              for x in range(fine)] for y in range(fine)]
+
+    def bar(lines):
+        count = 0
+        while count < fine // 3 and max(lines[count]) < 26:
+            count += 1
+        return count
+
+    columns = [list(column) for column in zip(*light)]
+    (top, bottom) = (bar(light), bar(light[::-1]))
+    (left, right) = (bar(columns), bar(columns[::-1]))
+    # Bars come in pairs of one size; a dark picture doesn't
+    if min(top, bottom) < 3 or abs(top - bottom) > 2:
+        top = bottom = 0
+    if min(left, right) < 3 or abs(left - right) > 2:
+        left = right = 0
+    if not (top or left):
+        return pixbuf
+    (width, height) = (pixbuf.get_width(), pixbuf.get_height())
+    # One line more, so that no soft edge of the bar stays
+    (x, y) = (int(width * (left + (left > 0)) / fine),
+              int(height * (top + (top > 0)) / fine))
+    return pixbuf.new_subpixbuf(
+        x, y, width - x - int(width * (right + (right > 0)) / fine),
+        height - y - int(height * (bottom + (bottom > 0)) / fine))
 
 
 class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
@@ -194,9 +234,19 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                     pixbuf = self.load_behaviour(pixbuf,
                                                  width, height, behaviour)
                 return pixbuf
+            # Use the cover somebody chose
+            if pixbuf is None:
+                chosen = picture_of(track.uri for track in album.tracks)
+                if chosen is not None:
+                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(chosen)
             # Use favorite folder artwork
             if pixbuf is None:
                 uri = self.get_uri(album)
+                if uri is not None and Gio.File.new_for_uri(uri).query_info(
+                        "standard::size", Gio.FileQueryInfoFlags.NONE,
+                        None).get_size() == 0:
+                    # An empty file only says that none was found once
+                    uri = None
                 data = None
                 if uri is not None:
                     f = Gio.File.new_for_uri(uri)
@@ -232,7 +282,8 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                         stream, None)
                     stream.close()
             if pixbuf is None:
-                self.download(album.id)
+                # The search by an album's name alone hung wrong covers. Now
+                # one asks for them, and sees them first: wall_missing.py
                 return None
             pixbuf = self.load_behaviour(pixbuf,
                                          width, height, behaviour)
@@ -242,6 +293,22 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
         except Exception as e:
             Logger.warning("AlbumArtwork::get(): %s -> %s" % (uri, e))
             return None
+
+    def get_from_song(self, uri, size):
+        """
+            Get the picture inside one song's own file
+            @param uri as str
+            @param size as int => px
+            @return GdkPixbuf.Pixbuf/None
+            @thread safe
+        """
+        chosen = picture_of([uri])
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file(chosen) if chosen else\
+            self.__get_pixbuf_from_tags(uri)
+        if pixbuf is not None:
+            pixbuf = self.load_behaviour(without_bars(pixbuf), size, size,
+                                         ArtBehaviour.CROP_SQUARE)
+        return pixbuf
 
     def add(self, album, data):
         """
@@ -511,5 +578,5 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
             self.clean(album)
             GLib.timeout_add(2000, self.__emit_update, album.id)
         else:
-            App().notify.send("Lollypop",
+            App().notify.send(NAME,
                               _("You need to install kid3-cli"))
