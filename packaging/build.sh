@@ -4,10 +4,13 @@
 set -euo pipefail
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"; out="$(mkdir -p "${1:-$root/dist}" && cd "${1:-$root/dist}" && pwd)"; id=org.digitalenchanter.Canzone
 version=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$root/lollypop/wall_theme.py"); "$root/dev/build.sh" >/dev/null
+# The day in the changelog is the source's, so that whoever makes it again gets the same package
+day=$(cat "$root/packaging/day" 2>/dev/null || git -C "$root" log -1 --format=%cd --date=rfc)
 work=$(mktemp -d); trap 'rm -r "$work"' EXIT; D=$work/deb; S=$D/usr/share
-install -d "$D/DEBIAN" "$D/usr/bin" "$S/canzone/lollypop/locales" "$S/canzone/lollypop-schema" "$S/applications" "$S/metainfo" "$S/glib-2.0/schemas" "$S/icons/hicolor/scalable/apps" "$S/cinnamon/desklets/canzone@digitalenchanter.org" "$S/doc/canzone"
+install -d "$D/DEBIAN" "$D/usr/bin" "$S/canzone/lollypop/locales" "$S/canzone/lollypop/fonts" "$S/canzone/lollypop-schema" "$S/applications" "$S/metainfo" "$S/glib-2.0/schemas" "$S/icons/hicolor/scalable/apps" "$S/cinnamon/desklets/canzone@digitalenchanter.org" "$S/doc/canzone"
 install -m 755 "$root/packaging/canzone" "$D/usr/bin/canzone"
 install -m 644 "$root"/lollypop/*.py "$S/canzone/lollypop/"; install -m 644 "$root"/lollypop/locales/*.py "$S/canzone/lollypop/locales/"
+install -m 644 "$root"/lollypop/fonts/*.ttf "$S/canzone/lollypop/fonts/"
 install -m 644 "$root/_build/share/lollypop.gresource" "$S/canzone/"; install -m 644 "$root/_build/share/lollypop-schema/gschemas.compiled" "$S/canzone/lollypop-schema/"
 install -m 644 "$root/_build/schemas/$id.gschema.xml" "$S/glib-2.0/schemas/"
 install -m 644 "$root/packaging/$id.desktop" "$S/applications/"; install -m 644 "$root/packaging/$id.metainfo.xml" "$S/metainfo/"
@@ -16,7 +19,8 @@ svg="$root/data/icons-wall/$id.svg"; install -m 644 "$svg" "$S/icons/hicolor/sca
 for n in 16 24 32 48 64 128 256; do install -d "$S/icons/hicolor/${n}x$n/apps"
     python3 -c "import gi,sys; gi.require_version('GdkPixbuf','2.0'); from gi.repository import GdkPixbuf as G; n=int(sys.argv[2]); G.Pixbuf.new_from_file_at_scale(sys.argv[1],n,n,True).savev(sys.argv[3],'png',[],[])" "$svg" $n "$S/icons/hicolor/${n}x$n/apps/$id.png"; done
 install -m 644 "$root/packaging/copyright" "$S/doc/canzone/"; install -m 644 "$root/AUTHORS" "$S/doc/canzone/"
-printf 'canzone (%s) unstable; urgency=medium\n\n  * The first one.\n\n -- Digital Enchanter <contact@digitalenchanter.org>  %s\n' "$version" "$(date -R)" | gzip -9n > "$S/doc/canzone/changelog.gz"
+head -1 "$root/packaging/changelog" | grep -qF "canzone ($version)" || { echo "packaging/changelog says nothing about $version"; exit 1; }
+sed "s/@DAY@/$day/" "$root/packaging/changelog" | gzip -9n > "$S/doc/canzone/changelog.gz"
 cat > "$D/DEBIAN/control" <<END
 Package: canzone
 Version: $version
@@ -61,7 +65,8 @@ dpkg-deb --build --root-owner-group -Zxz "$D" "$out/canzone_${version}_all.deb" 
 src=canzone-$version; install -d "$work/$src/dev"
 cp -r "$root"/{lollypop,data,desktop-widget,packaging,AUTHORS,LICENSE} "$work/$src/"; rm -rf "$work/$src/data/icons"  # Lollypop's own, not used here and under another licence
 [ ! -f "$work/$src/packaging/README.md" ] || mv "$work/$src/packaging/README.md" "$work/$src/README.md"
-cp "$root"/dev/{build.sh,lollypop-run,clock.py} "$work/$src/dev/"; install -d "$work/$src/dev/tests"; cp "$root"/dev/tests/{test_phone.py,test_search_index.py,test_surround.py} "$work/$src/dev/tests/"
+cp "$root"/dev/{build.sh,lollypop-run,clock.py} "$work/$src/dev/"; install -d "$work/$src/dev/tests"; cp "$root"/dev/tests/{test_phone.py,test_search_index.py,test_surround.py,test_order.py,test_shapes.py} "$work/$src/dev/tests/"
+echo "$day" > "$work/$src/packaging/day"
 find "$work/$src" -name __pycache__ -type d -prune -exec rm -r {} +
 tar -C "$work" --owner=0 --group=0 --numeric-owner --sort=name -cJf "$out/$src.tar.xz" "$src"
 # Nothing of whoever built it may be in either

@@ -157,7 +157,7 @@ class AlbumsPlayer:
             @param track as Track
         """
         if self.is_party:
-            App().lookup_action("party").change_state(GLib.Variant("b", False))
+            self.set_party(False)
         self._albums = albums
         self.load(track)
         emit_signal(self, "playback-setted", list(albums))
@@ -172,7 +172,7 @@ class AlbumsPlayer:
             App().notify.send(_("No album available"))
             return
         if self.is_party:
-            App().lookup_action("party").change_state(GLib.Variant("b", False))
+            self.set_party(False)
         if App().settings.get_value("shuffle"):
             self.__play_shuffle_tracks(album, albums)
         else:

@@ -218,7 +218,7 @@ class PowerManagement:
 class ReplayGain:
     NONE = 0
     TRACK = 1
-    ALBUM = 1
+    ALBUM = 2
 
 
 class Size:

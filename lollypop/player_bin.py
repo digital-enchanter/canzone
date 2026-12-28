@@ -18,7 +18,6 @@ from gettext import gettext as _
 from lollypop.tagreader import TagReader, Discoverer
 from lollypop.player_plugins import PluginsPlayer
 from lollypop.define import GstPlayFlags, App, StorageType, Repeat
-from lollypop.codecs import Codecs
 from lollypop.surround import Feeder, prefer_sturdy_decoder, surround_for
 from lollypop.logger import Logger
 from lollypop.wall_theme import NAME
@@ -39,7 +38,6 @@ class BinPlayer:
         # and 'eos' can occur during the same stream.
         self.__track_in_pipe = False
         self.__cancellable = Gio.Cancellable()
-        self.__codecs = Codecs()
         self._current_track = Track()
         self._next_track = Track()
         self._prev_track = Track()
@@ -68,6 +66,11 @@ class BinPlayer:
             bus.connect("message::tag", self._on_bus_message_tag)
         self._start_time = 0
         self.__surround = None
+        # Where the song was when the sound went away, songs in a row that
+        # couldn't be played, and what this computer lacks for one
+        self.__place = 0
+        self.__failures = 0
+        self.__missing = None
 
     def load(self, track):
         """
@@ -87,7 +90,10 @@ class BinPlayer:
             if self._next_track.id is not None:
                 self.load(self._next_track)
         else:
+            (place, self.__place) = (self.__place, 0)
             self._playbin.set_state(Gst.State.PLAYING)
+            if place:
+                self.seek_loaded(place)
             emit_signal(self, "status-changed")
 
     def pause(self):
@@ -102,7 +108,6 @@ class BinPlayer:
             Change player state to STOPPED
             @param force as bool
         """
-        self._current_track = Track()
         self._current_track = Track()
         self._prev_track = Track()
         self._next_track = Track()
@@ -136,9 +141,12 @@ class BinPlayer:
         """
         if self.current_track.id is None:
             return
-        position = self.position
+        (position, was_playing) = (self.position, self.is_playing)
         self.load(self.current_track)
-        GLib.timeout_add(100, self.seek, position)
+        self.seek_loaded(position)
+        # It goes on, or goes on waiting
+        if not was_playing:
+            self.pause()
 
     def seek(self, position):
         """
@@ -158,12 +166,21 @@ class BinPlayer:
                                       position * 1000000)
             emit_signal(self, "seeked", position)
 
+    def seek_loaded(self, position):
+        """
+            Seek in a track that was loaded just now: it can't go anywhere
+            before it knows the file
+            @param position as int (ms)
+        """
+        self._playbin.get_state(Gst.SECOND)
+        self.seek(position)
+
     def get_status(self):
         """
             Playback status
             @return Gstreamer state
         """
-        ok, state, pending = self._playbin.get_state(Gst.CLOCK_TIME_NONE)
+        ok, state, pending = self._playbin.get_state(0)
         if ok == Gst.StateChangeReturn.ASYNC:
             state = pending
         elif (ok != Gst.StateChangeReturn.SUCCESS):
@@ -195,7 +212,7 @@ class BinPlayer:
             True if player is playing
             @return bool
         """
-        ok, state, pending = self._playbin.get_state(Gst.CLOCK_TIME_NONE)
+        ok, state, pending = self._playbin.get_state(0)
         if ok == Gst.StateChangeReturn.ASYNC:
             return pending == Gst.State.PLAYING
         elif ok == Gst.StateChangeReturn.SUCCESS:
@@ -241,6 +258,13 @@ class BinPlayer:
 #######################
 # PROTECTED           #
 #######################
+    def _has_begun(self):
+        """
+            The song began, and what follows it is known: now it may be asked
+            for
+        """
+        self.__track_in_pipe = False
+
     def _load_track(self, track):
         """
             Load track
@@ -275,7 +299,7 @@ class BinPlayer:
             @param bus as Gst.Bus
             @param message as Gst.Message
         """
-        self.__track_in_pipe = False
+        self.__failures = 0
         emit_signal(self, "loading-changed", False, self._current_track)
         self._start_time = time()
         Logger.debug("Player::_on_stream_start(): %s" %
@@ -303,32 +327,50 @@ class BinPlayer:
 
     def _on_bus_element(self, bus, message):
         """
-            Set elements for missings plugins
+            Remember what this computer can't play
             @param bus as Gst.Bus
             @param message as Gst.Message
         """
         if GstPbutils.is_missing_plugin_message(message):
-            self.__codecs.append(message)
+            self.__missing = \
+                GstPbutils.missing_plugin_message_get_description(message)
 
     def _on_bus_error(self, bus, message):
         """
-            Try a codec install and update current track
+            One song that can't be played isn't the end of the music
             @param bus as Gst.Bus
             @param message as Gst.Message
         """
-        if self._current_track.is_web:
-            emit_signal(self, "loading-changed", False,
-                        self._current_track)
-        Logger.info("Player::_on_bus_error(): %s" % message.parse_error()[1])
-        if self.current_track.id is not None and self.current_track.id >= 0:
-            if self.__codecs.is_missing_codec(message):
-                self.__codecs.install()
-                App().scanner.stop()
-                self.stop()
-            else:
-                (error, parsed) = message.parse_error()
-                App().notify.send(NAME, parsed)
-                self.stop()
+        (error, debug) = message.parse_error()
+        Logger.warning("Player::_on_bus_error(): %s, %s", error.message,
+                       debug)
+        if self._playbin.get_bus() != bus or self._current_track.id is None:
+            return
+        (source, missing) = (message.src, self.__missing)
+        self.__missing = None
+        if isinstance(source, Gst.Element) and source.numsinkpads and\
+                not source.numsrcpads:
+            # The sound's end: a sound server that restarts, a speaker that
+            # is gone. The song and its place stay
+            self.__place = max(0, int(self.position))
+            self._playbin.set_state(Gst.State.NULL)
+            App().notify.send(NAME, _("The sound went away. Press play to "
+                                      "go on."))
+            emit_signal(self, "status-changed")
+            return
+        self.__failures += 1
+        App().notify.send(NAME, _("Can't play %s: %s") % (
+            self._current_track.name, missing or error.message))
+        self._playbin.set_state(Gst.State.NULL)
+        # What comes after the one that failed
+        self.set_next()
+        if self.__failures < 4 and self._next_track.id is not None:
+            self.load(self._next_track)
+        else:
+            # A drive that is gone: the line stays as it is
+            self.__failures = 0
+            emit_signal(self, "current-changed")
+            emit_signal(self, "status-changed")
 
     def _on_bus_eos(self, bus, message):
         """
@@ -338,11 +380,7 @@ class BinPlayer:
         if self.__track_in_pipe:
             return
         if self._playbin.get_bus() == bus:
-            if self._next_track.id is None:
-                self.stop()
-            else:
-                self._load_track(self._next_track)
-                self.next()
+            self.next()
 
     def _on_stream_about_to_finish(self, playbin):
         """
@@ -353,6 +391,10 @@ class BinPlayer:
             Logger.debug("Player::__on_stream_about_to_finish(): %s" % playbin)
             # Don't do anything if crossfade on, track already scrobbled
             # See TransitionsPlayer
+            if self.__track_in_pipe:
+                # So short that it was read to its end before it began. What
+                # follows it is only known once it has: see _on_bus_eos()
+                return
             if not self.crossfading:
                 self._on_track_finished(self.current_track)
                 repeat = App().settings.get_enum("repeat")

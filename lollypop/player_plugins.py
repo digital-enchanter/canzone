@@ -46,9 +46,8 @@ class PluginsPlayer:
             audioconvert_in = Gst.ElementFactory.make("audioconvert", None)
             audiobin.add(audioconvert_in)
             # Replay gain
-            replay_gain = App().settings.get_enum(
-                "replay-gain") != ReplayGain.NONE
-            if replay_gain:
+            replay_gain = App().settings.get_enum("replay-gain")
+            if replay_gain != ReplayGain.NONE:
                 rgvolume = Gst.ElementFactory.make("rgvolume", None)
                 rglimiter = Gst.ElementFactory.make("rglimiter", None)
                 audioconvert_rg = Gst.ElementFactory.make("audioconvert", None)
@@ -117,7 +116,7 @@ class PluginsPlayer:
             if self.__equalizer is not None:
                 self.update_equalizer()
         except Exception as e:
-            Logger.error("PluginsPlayer::init():", e)
+            Logger.error("PluginsPlayer::init(): %s", e)
 
     def update_equalizer(self):
         """
@@ -140,7 +139,7 @@ class PluginsPlayer:
                 band.set_property("freq", self.__EQUALIZER[index])
                 band.set_property("gain", value)
         except Exception as e:
-            Logger.error("PluginsPlayer::set_equalizer():", e)
+            Logger.error("PluginsPlayer::set_equalizer(): %s", e)
 
 #######################
 # PRIVATE             #

@@ -22,6 +22,7 @@ Gst.init(None)
 GstPbutils.pb_utils_init()
 
 from threading import current_thread
+from os import replace
 from pickle import dump
 from traceback import print_exc
 from signal import signal, SIGINT, SIGTERM
@@ -96,7 +97,6 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         self.shown_sidebar_tooltip = False
         self.system_supports_color_schemes = False
         self.__window = None
-        self.__fs_window = None
         settings = Gio.Settings.new("org.gnome.desktop.interface")
         self.animations = settings.get_value("enable-animations").get_boolean()
         GLib.set_application_name(NAME)
@@ -117,6 +117,9 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             move_settings(self.settings, self.__data_dir)
         except Exception as e:
             Logger.error("Application::init(): %s" % e)
+        # Lollypop's own shuffle and repeat: nothing in the window shows them
+        for key in ("shuffle", "repeat"):
+            self.settings.reset(key)
         # Mount enclosing volume as soon as possible
         uris = self.settings.get_music_uris()
         try:
@@ -197,14 +200,13 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
                 self.__window = WallWindow()
                 self.__window.setup()
             except Exception as e:
-                # Music before beauty: the old window still works
                 Logger.error("Application::do_startup(): %s" % e)
                 print_exc()
-                from lollypop.window import Window
-                if self.__window is not None:
-                    self.__window.destroy()
-                self.__window = Window()
-                self.__window.setup()
+                self.__say_why(e)
+                return
+            # A kill or an empty battery asks nobody: the place in the song
+            # is written down every minute
+            GLib.timeout_add_seconds(60, self.__save_now_and_then)
             self.__window.connect("delete-event", self.__hide_on_delete)
             self.__window.show()
             self.player.restore_state()
@@ -223,12 +225,9 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             return
         self.album_art.cancellable.cancel()
         self.artist_art.cancellable.cancel()
-        if self.settings.get_value("save-state"):
-            self.__window.container.stack.save_history()
         # Then vacuum db
         if vacuum:
             self.__vacuum()
-            self.art.clean_artwork()
         Gio.Application.quit(self)
         if GLib.environ_getenv(GLib.get_environ(), "DEBUG_LEAK") is not None:
             import gc
@@ -236,24 +235,6 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             for x in gc.garbage:
                 s = str(x)
                 print(type(x), "\n  ", s)
-
-    def fullscreen(self):
-        """
-            Go fullscreen
-        """
-        def on_destroy(window):
-            self.__fs_window = None
-            self.__window.show()
-
-        if self.__fs_window is None:
-            from lollypop.fullscreen import FullScreen
-            self.__fs_window = FullScreen()
-            self.__fs_window.delayed_init()
-            self.__fs_window.show()
-            self.__fs_window.connect("destroy", on_destroy)
-            self.__window.hide()
-        else:
-            self.__fs_window.destroy()
 
     @property
     def proxy_host(self):
@@ -272,29 +253,6 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         return self.__proxy_port
 
     @property
-    def devices(self):
-        """
-            Get available devices
-            Merge connected and known
-            @return [str]
-        """
-        devices = self.__window.toolbar.end.devices_popover.devices
-        devices += list(self.settings.get_value("devices"))
-        result = []
-        # Do not use set() + filter() because we want to keep order
-        for device in devices:
-            if device not in result and device != "":
-                result.append(device)
-        return result
-
-    @property
-    def is_fullscreen(self):
-        """
-            Return True if application is fullscreen
-        """
-        return self.__fs_window is not None
-
-    @property
     def main_window(self):
         """
             Get main window
@@ -307,10 +265,7 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             Get current application window
             @return Gtk.Window
         """
-        if self.__fs_window is not None:
-            return self.__fs_window
-        else:
-            return self.__window
+        return self.__window
 
     @property
     def data_dir(self):
@@ -323,34 +278,61 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
 #######################
 # PRIVATE             #
 #######################
+    def __say_why(self, error):
+        """
+            The window can't be made: say so, and end
+            @param error as Exception
+        """
+        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR,
+                                   buttons=Gtk.ButtonsType.CLOSE,
+                                   text="%s couldn't start" % NAME)
+        dialog.format_secondary_text(str(error))
+        dialog.run()
+        dialog.destroy()
+        Gio.Application.quit(self)
+
+    def __save_now_and_then(self):
+        """
+            Write the state down while music plays
+            @return bool => again
+        """
+        if self.player.is_playing:
+            self.__write_state()
+        return True
+
     def __save_state(self):
         """
             Save player state
         """
-        if self.settings.get_value("save-state"):
-            if self.player.current_track.id is None or\
-                    self.player.current_track.storage_type &\
-                    StorageType.EPHEMERAL:
-                track_id = None
-            else:
-                track_id = self.player.current_track.id
-                # Save albums context
-                try:
-                    with open(LOLLYPOP_DATA_PATH + "/Albums.bin", "wb") as f:
-                        dump(self.player.albums, f)
-                except Exception as e:
-                    Logger.error("Application::__save_state(): %s" % e)
-            dump(track_id, open(LOLLYPOP_DATA_PATH + "/track_id.bin", "wb"))
-            dump([self.player.is_playing, self.player.is_party],
-                 open(LOLLYPOP_DATA_PATH + "/player.bin", "wb"))
-            dump(self.player.queue,
-                 open(LOLLYPOP_DATA_PATH + "/queue.bin", "wb"))
-            if self.player.current_track.id is not None:
-                position = self.player.position
-            else:
-                position = 0
-            dump(position, open(LOLLYPOP_DATA_PATH + "/position.bin", "wb"))
+        self.__write_state()
         self.player.stop_all()
+
+    def __write_state(self):
+        """
+            What plays, where it is, and what comes after it
+        """
+        if not self.settings.get_value("save-state"):
+            return
+        track = self.player.current_track
+        is_kept = track.id is not None and\
+            not track.storage_type & StorageType.EPHEMERAL
+        state = [("track_id", track.id if is_kept else None),
+                 ("player", [self.player.is_playing, False]),
+                 ("queue", self.player.queue),
+                 ("position", self.player.position if track.id is not None
+                  else 0)]
+        if is_kept:
+            state.insert(0, ("Albums", self.player.albums))
+        for (name, value) in state:
+            # Whole or not at all: the old one stays until the new one is
+            # written
+            place = "%s/%s.bin" % (LOLLYPOP_DATA_PATH, name)
+            try:
+                with open(place + ".new", "wb") as f:
+                    dump(value, f)
+                replace(place + ".new", place)
+            except Exception as e:
+                Logger.error("Application::__write_state(): %s: %s", name, e)
 
     def __vacuum(self):
         """
@@ -370,14 +352,17 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             SqlCursor.remove(self.db)
             self.cache.clean(True)
 
-            with SqlCursor(self.db) as sql:
-                sql.isolation_level = None
-                sql.execute("VACUUM")
-                sql.isolation_level = ""
-            with SqlCursor(self.playlists) as sql:
-                sql.isolation_level = None
-                sql.execute("VACUUM")
-                sql.isolation_level = ""
+            for database in (self.db, self.playlists):
+                with SqlCursor(database) as sql:
+                    # Only when much of it is empty: a large library takes
+                    # seconds
+                    (empty, whole) = [sql.execute(
+                        "PRAGMA main." + what).fetchone()[0]
+                        for what in ("freelist_count", "page_count")]
+                    if empty * 4 > whole:
+                        sql.isolation_level = None
+                        sql.execute("VACUUM")
+                        sql.isolation_level = ""
         except Exception as e:
             Logger.error("Application::__vacuum(): %s" % e)
 

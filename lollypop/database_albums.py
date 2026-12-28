@@ -11,6 +11,8 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import itertools
+import re
+from urllib.parse import quote, unquote
 from time import time
 from random import shuffle
 
@@ -18,6 +20,21 @@ from lollypop.sqlcursor import SqlCursor
 from lollypop.define import App, Type, OrderBy, StorageType, LovedFlags
 from lollypop.logger import Logger
 from lollypop.utils import remove_static, make_subrequest, noaccents
+
+
+DISC = re.compile(r"[ _.(\[-]*(cd|dis[ck]|dvd|lp|side|vinyl|tape)[ _.-]*"
+                  r"([0-9]{1,2}|[a-h])[)\]]*$", re.I)
+
+
+def record_folder(uri):
+    """
+        The folder of a whole record: "CD 2" is a part of it
+        @param uri as str => the folder of a song
+        @return str
+    """
+    (above, slash, name) = (uri or "").rstrip("/").rpartition("/")
+    rest = DISC.sub("", unquote(name))
+    return "%s/%s/" % (above, quote(rest)) if rest else above + "/"
 
 
 class AlbumsDatabase:
@@ -431,44 +448,53 @@ class AlbumsDatabase:
                 return v[0]
             return 5
 
-    def get_id(self, album_name, mb_album_id, artist_ids):
+    def get_id(self, album_name, mb_album_id, artist_ids, storage_type,
+               uri, year):
         """
-            Get non compilation album id
+            Get the record a song belongs to
             @param album_name as str
             @param mb_album_id as str
-            @param artist_ids as [int]
-            @return int
+            @param artist_ids as [int] => album artists, if the song says any
+            @param storage_type as StorageType
+            @param uri as str => the song's folder
+            @param year as int/None
+            @return int/None
         """
+        filters = [album_name, storage_type]
+        request = "SELECT DISTINCT albums.rowid, albums.uri, albums.year\
+                   FROM albums"
+        if artist_ids:
+            request += ", album_artists WHERE name=? COLLATE NOCASE\
+                        AND storage_type=? AND no_album_artist=0\
+                        AND album_artists.album_id=albums.rowid\
+                        AND artist_id IN (%s)" % ",".join(
+                            "?" for i in artist_ids)
+            filters += artist_ids
+        else:
+            request += " WHERE name=? AND storage_type=?\
+                        AND no_album_artist=1"
+        if mb_album_id:
+            request += " AND albums.mb_album_id=?"
+            filters.append(mb_album_id)
+        else:
+            request += " AND albums.mb_album_id IS NULL"
         with SqlCursor(self.__db) as sql:
-            filters = (album_name,)
-            if artist_ids:
-                request = "SELECT albums.rowid FROM albums, album_artists\
-                           WHERE name=? COLLATE NOCASE "
-                if mb_album_id:
-                    request += "AND albums.mb_album_id=? "
-                    filters += (mb_album_id,)
-                else:
-                    request += "AND albums.mb_album_id IS NULL "
-                request += "AND no_album_artist=0 AND\
-                            album_artists.album_id=albums.rowid AND"
-                request += make_subrequest("artist_id=?",
-                                           "OR",
-                                           len(artist_ids))
-                filters += tuple(artist_ids)
-            else:
-                request = "SELECT rowid FROM albums\
-                           WHERE name=?\
-                           AND no_album_artist=1 "
-                if mb_album_id:
-                    request += "AND albums.mb_album_id=? "
-                    filters += (mb_album_id,)
-                else:
-                    request += "AND albums.mb_album_id IS NULL "
-            result = sql.execute(request, filters)
-            v = result.fetchone()
-            if v is not None:
-                return v[0]
-            return None
+            found = list(sql.execute(request, filters))
+            folder = record_folder(uri)
+            for (album_id, where, since) in found:
+                if record_folder(where) == folder:
+                    return album_id
+            for (album_id, where, since) in found:
+                # Of the same name, but from another year and in another
+                # folder: that is another record. In one folder it is one,
+                # whatever the years of its songs
+                if not year or not since or year == since or mb_album_id or\
+                        any(record_folder(song.rpartition("/")[0]) == folder
+                            for (song,) in sql.execute(
+                                "SELECT uri FROM tracks WHERE album_id=?",
+                                (album_id,))):
+                    return album_id
+        return None
 
     def get_id_for_escaped_string(self, album_name, artist_ids):
         """
@@ -1325,6 +1351,7 @@ class AlbumsDatabase:
             @return artist_ids as [int]
         """
         ret = []
+        shared = None
         try:
             with SqlCursor(self.__db) as sql:
                 request = "SELECT DISTINCT rowid\
@@ -1336,13 +1363,15 @@ class AlbumsDatabase:
                         for artist_id in artist_ids:
                             if artist_id not in ret:
                                 ret.append(artist_id)
+                    elif shared is None:
+                        ret = shared = artist_ids
                     else:
-                        # Check if previous track and
-                        # track do not have same artists
-                        if ret:
-                            if not set(ret) & set(artist_ids):
-                                return [Type.COMPILATIONS]
-                        ret = artist_ids
+                        # Those who play on all of its songs: a guest on one
+                        # doesn't own the record
+                        ret = shared = [artist_id for artist_id in shared
+                                        if artist_id in artist_ids]
+                        if not shared:
+                            return [Type.COMPILATIONS]
         except Exception as e:
             Logger.error("AlbumsDatabase::calculate_artist_ids(): %s" % e)
         return ret

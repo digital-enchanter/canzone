@@ -389,6 +389,45 @@
             <summary>How large the search's list is</summary>
             <description>Its width and height. It keeps them whatever is typed.</description>
         </key>
+        <key type="a{ss}" name="wall-orders">
+            <default>{}</default>
+            <summary>How each page is sorted</summary>
+            <description>By page: newest, oldest, az, za, most. Without an entry a page has its own order.</description>
+        </key>
+        <key type="b" name="wall-shelves">
+            <default>false</default>
+            <summary>The wall as shelves</summary>
+            <description>A row for each letter or month, and each row runs sideways.</description>
+        </key>
+        <key type="s" name="wall-ground">
+            <default>'black'</default>
+            <summary>What lies behind the covers</summary>
+            <description>black, night, sea, moss, ember, rose, plum, or cover: the colour of what plays.</description>
+        </key>
+        <key type="s" name="wall-letters">
+            <default>'divider'</default>
+            <summary>How the letters between the covers look</summary>
+            <description>divider, spines, window, covers or plain.</description>
+        </key>
+        <key type="b" name="wall-letters-square">
+            <default>false</default>
+            <summary>Letters as large as a cover</summary>
+            <description>Otherwise a thin strip before the covers. On shelves they are always thin.</description>
+        </key>
+        <key type="b" name="line-centred">
+            <default>false</default>
+            <summary>The songs move under the mark</summary>
+            <description>The white mark stays in the middle of the line, with play and pause on it, and the songs go by under it. Otherwise the mark moves along the songs.</description>
+        </key>
+        <key type="b" name="artist-pictures">
+            <default>false</default>
+            <summary>Look for pictures of the artists</summary>
+            <description>At Wikimedia Commons, slowly, while the player is open. Never without a yes.</description>
+        </key>
+        <key type="b" name="artist-pictures-offered">
+            <default>false</default>
+            <summary>Whether pictures of the artists were offered once</summary>
+        </key>
         <key type="b" name="together">
             <default>false</default>
             <summary>Stars and playlists the same on all devices</summary>

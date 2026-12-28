@@ -17,8 +17,11 @@ from collections import OrderedDict
 from colorsys import hls_to_rgb, rgb_to_hls
 from hashlib import md5
 from glob import glob
-from os import path, unlink
+from math import ceil
+from os import listdir, path, unlink
+from re import compile as pattern
 from threading import Condition, Thread
+from time import time
 
 from lollypop.artwork_manager import write_picture
 from lollypop.define import App, ArtBehaviour, CACHE_PATH
@@ -30,6 +33,11 @@ from lollypop.wall_lookup import first_of
 
 SQUARE = ArtBehaviour.CACHE | ArtBehaviour.CROP_SQUARE
 THUMB = 48
+STEP = 64         # px from one size of the pictures to the next
+ROOM = 96000000   # bytes the wall's covers may take, if more aren't in sight
+MADE = pattern(r"^.+_(\d{2,4})(?:_\d{2,4})?\.(?:jpg|png)$")
+# Lollypop's own sizes, once and twice as fine
+OTHERS = {n * k for n in (50, 100, 150, 200, 300, 400, 900) for k in (1, 2)}
 
 
 class Cover:
@@ -88,6 +96,9 @@ class Covers(GObject.Object):
         for i in range(4):
             Thread(target=self.__work, name="covers-%d" % i,
                    daemon=True).start()
+        GLib.timeout_add_seconds(90, lambda: Thread(
+            target=tidy, args=(CACHE_PATH, time()),
+            daemon=True).start())
 
     def set_sizes(self, size, big, scale, window):
         """
@@ -97,7 +108,9 @@ class Covers(GObject.Object):
             @param scale as int
             @param window as Gdk.Window
         """
-        sizes = {"": int(size * scale), "@big": int(big * scale)}
+        # In steps: each size has files of its own, and the size goes with
+        # the window's width
+        sizes = {"": in_steps(size * scale), "@big": in_steps(big * scale)}
         self.__window = window
         if sizes != self.__sizes or scale != self.__scale:
             self.__sizes = sizes
@@ -327,7 +340,9 @@ class Covers(GObject.Object):
                     pixbuf.get_width() / self.__scale,
                     self.__surface(thumb),
                     thumb.get_width() / self.__scale, color)
-                while len(self.__kept) > max(self.KEPT, 2 * self.in_sight):
+                room = ROOM // (4 * self.__sizes[""] ** 2)
+                while len(self.__kept) > max(min(self.KEPT, room),
+                                             2 * self.in_sight):
                     self.__kept.popitem(last=False)
             self.emit("loaded", key)
             if GLib.get_monotonic_time() > end:
@@ -357,6 +372,41 @@ class Covers(GObject.Object):
         cr.set_source_surface(image, 0, 0)
         cr.paint()
         return surface
+
+
+def in_steps(size):
+    """
+        A size a picture is made in: a little larger than it is needed
+        @param size as float => px
+        @return int
+    """
+    return max(1, ceil(size / STEP)) * STEP
+
+
+def tidy(folder, today):
+    """
+        Pictures in sizes nobody asks for any more, or not for a month, go:
+        they are made again when they are needed
+        @param folder as str => only what is called name_width_height.jpg
+        @param today as float
+        @return int => how many went
+    """
+    gone = 0
+    for name in listdir(folder) if path.isdir(folder) else []:
+        size = MADE.match(name)
+        if size is None:
+            continue
+        file = "%s/%s" % (folder, name)
+        try:
+            days = (today - max(path.getmtime(file),
+                                path.getatime(file))) / 86400
+            wide = int(size.group(1))
+            if days > 30 or days > 1 and wide % STEP and wide not in OTHERS:
+                unlink(file)
+                gone += 1
+        except OSError:
+            continue
+    return gone
 
 
 def color_of(pixbuf):

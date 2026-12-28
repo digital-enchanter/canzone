@@ -36,6 +36,9 @@ def make_subrequest(value, operand, count):
         @param operand as str => OR/AND
         @param count as int => iteration count
     """
+    if operand == "OR" and value.endswith("=?") and count:
+        # A thousand of them, one inside the other, are too deep for SQLite
+        return "(%s IN (%s))" % (value[:-2], ",".join("?" * count))
     subrequest = "("
     while count != 0:
         if subrequest != "(":

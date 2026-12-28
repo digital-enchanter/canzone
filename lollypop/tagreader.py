@@ -12,7 +12,10 @@
 
 from gi.repository import Gst, GstPbutils, GLib, Gio
 
-from re import match
+from datetime import datetime
+from os.path import splitext
+import re
+from threading import local
 
 from lollypop.define import App
 from lollypop.logger import Logger
@@ -27,13 +30,17 @@ class Discoverer:
     """
         Discover tags
     """
+    kept = local()
 
     def __init__(self):
         """
             Init tag reader
         """
 
-        self._discoverer = GstPbutils.Discoverer.new(10 * Gst.SECOND)
+        # One for each thread: a new one for every file is never quite freed
+        if not hasattr(Discoverer.kept, "one"):
+            Discoverer.kept.one = GstPbutils.Discoverer.new(10 * Gst.SECOND)
+        self._discoverer = Discoverer.kept.one
 
     def get_info(self, uri):
         """
@@ -44,6 +51,12 @@ class Discoverer:
         """
         info = self._discoverer.discover_uri(uri)
         return info
+
+
+# "03 - Song", "3. Song", "1-03 Song" (of the first disc), "03 Song"; but
+# "99 Luftballons", "50 Ways" and "1999 - Song" have no number
+NUMBER = re.compile(r"\s*(?:\d-(\d{2})\s*[-._)]*\s*(?=\D)|"
+                    r"(\d{1,3})\s*[-._)]+\s*(?=\D)|(0\d{1,2})\s+(?=\S))")
 
 
 class TagReader:
@@ -73,12 +86,23 @@ class TagReader:
             @param filepath as string
             @return title as string
         """
-        if tags is None:
-            return GLib.path_get_basename(filepath)
-        title = self.__get(tags, ["title"])
+        title = self.__get(tags, ["title"], True)
         if not title:
-            title = GLib.path_get_basename(filepath)
+            # The file's name, without its number and its ending
+            (title, ending) = splitext(GLib.path_get_basename(filepath))
+            if " " in ending or len(ending) > 5:
+                title += ending
+            number = NUMBER.match(title)
+            title = number and title[number.end():].strip() or title
         return title
+
+    def has_title(self, tags):
+        """
+            Does the file say what it is called?
+            @param tags as Gst.TagList
+            @return bool
+        """
+        return bool(self.__get(tags, ["title"], True))
 
     def get_artists(self, tags):
         """
@@ -161,7 +185,7 @@ class TagReader:
         """
         if tags is None:
             return ""
-        return self.__get(tags, ["version"])
+        return self.__get(tags, ["version"], True)
 
     def get_performers(self, tags):
         """
@@ -224,7 +248,7 @@ class TagReader:
         """
         if tags is None:
             return "Unknown"
-        album = self.__get(tags, ["album"])
+        album = self.__get(tags, ["album"], True)
         if not album:
             album = "Unknown"
         return album
@@ -248,7 +272,8 @@ class TagReader:
             @param tags as Gst.TagList
             @return disc name as str
         """
-        return self.__get_extended(tags, ['PART', 'DISCSUBTITLE'])
+        return self.__get_extended(tags, ['PART', 'DISCSUBTITLE']) or\
+            self.__get_private_string(tags, "TSST", False)
 
     def get_discnumber(self, tags):
         """
@@ -276,10 +301,8 @@ class TagReader:
             if not compilation:
                 compilation = self.__get_extended(tags, ["COMPILATION"])
             if compilation:
-                try:
-                    return int(compilation) == 1
-                except:
-                    return bool(compilation)
+                return compilation.strip("\x00 ").lower() in ("1", "true",
+                                                              "yes")
             artists = self.get_album_artists(tags)
             if artists.lower() == "various artists":
                 return True
@@ -300,14 +323,8 @@ class TagReader:
             tracknumber = None
         if not tracknumber:
             # Guess from filename
-            m = match("^([0-9]*)[ ]*-", filename)
-            if m:
-                try:
-                    tracknumber = int(m.group(1))
-                except:
-                    tracknumber = 0
-            else:
-                tracknumber = 0
+            m = NUMBER.match(filename)
+            tracknumber = int(m[1] or m[2] or m[3]) if m else 0
         return min(abs(tracknumber), GLib.MAXINT32)
 
     def get_year(self, tags):
@@ -318,18 +335,18 @@ class TagReader:
         """
         try:
             (exists_date, date) = tags.get_date_index("date", 0)
-            (exists_datetime, datetime) = tags.get_date_time_index("datetime",
-                                                                   0)
+            (exists_datetime, moment) = tags.get_date_time_index("datetime",
+                                                                 0)
             year = timestamp = None
             if exists_datetime:
-                if datetime.has_year():
-                    year = datetime.get_year()
-                if datetime.has_month():
-                    month = datetime.get_month()
+                if moment.has_year():
+                    year = moment.get_year()
+                if moment.has_month():
+                    month = moment.get_month()
                 else:
                     month = 1
-                if datetime.has_day():
-                    day = datetime.get_day()
+                if moment.has_day():
+                    day = moment.get_day()
                 else:
                     day = 1
             if exists_date and date.valid():
@@ -347,6 +364,24 @@ class TagReader:
             Logger.error("TagReader::get_year(): %s", e)
         return (None, None)
 
+    def get_date(self, text):
+        """
+            A date as it is written in a tag: a year at least
+            @param text as str
+            @return year and timestamp (int, int)
+        """
+        found = re.match(r"\s*(\d{4})(?:-(\d\d?))?(?:-(\d\d?))?", text)
+        if found is None or int(found[1]) == 0:
+            return (None, None)
+        for (month, day) in ((found[2], found[3]), (found[2], 1), (1, 1)):
+            # The thirteenth month is nobody's, but the year may be right
+            try:
+                date = datetime(int(found[1]), int(month or 1), int(day or 1))
+                return (date.year, int(date.timestamp()))
+            except (ValueError, OverflowError):
+                pass
+        return (None, None)
+
     def get_original_year(self, tags):
         """
             Return original release year
@@ -354,21 +389,23 @@ class TagReader:
             @return year and timestamp (int, int)
         """
         def get_id3():
-            date_string = self.__get_private_string(tags, "TDOR", False)
+            date_string = self.__get_private_string(tags, "TDOR", False) or\
+                self.__get_private_string(tags, "TORY", False)
             try:
                 date = get_iso_date_from_string(date_string)
-                datetime = GLib.DateTime.new_from_iso8601(date, None)
-                return (datetime.get_year(), datetime.to_unix())
+                moment = GLib.DateTime.new_from_iso8601(date, None)
+                return (moment.get_year(), moment.to_unix())
             except:
                 pass
             return (None, None)
 
         def get_ogg():
             try:
-                date_string = self.__get_extended(tags, ['ORIGINALDATE'])
+                date_string = self.__get_extended(tags, ['ORIGINALDATE']) or\
+                    self.__get_extended(tags, ['ORIGINALYEAR'])
                 date = get_iso_date_from_string(date_string)
-                datetime = GLib.DateTime.new_from_iso8601(date, None)
-                return (datetime.get_year(), datetime.to_unix())
+                moment = GLib.DateTime.new_from_iso8601(date, None)
+                return (moment.get_year(), moment.to_unix())
             except:
                 pass
             return (None, None)
@@ -406,7 +443,8 @@ class TagReader:
                                                          i)
                 if not exists:
                     continue
-                (exists, m) = sample.get_buffer().map(Gst.MapFlags.READ)
+                buffer = sample.get_buffer()
+                (exists, m) = buffer.map(Gst.MapFlags.READ)
                 if not exists:
                     continue
                 # Gstreamer 1.18 API breakage
@@ -414,6 +452,7 @@ class TagReader:
                     bytes = m.data.tobytes()
                 except:
                     bytes = m.data
+                buffer.unmap(m)
 
                 if len(bytes) > 4 and bytes[0:4] == b"POPM":
                     try:
@@ -615,7 +654,8 @@ class TagReader:
         return (added_genre_ids, genre_ids)
 
     def add_album(self, album_name, mb_album_id, lp_album_id, artist_ids,
-                  uri, loved, popularity, rate, synced, mtime, storage_type):
+                  uri, loved, popularity, rate, synced, mtime, storage_type,
+                  year=None):
         """
             Add album to db
             @param album_name as str
@@ -629,6 +669,7 @@ class TagReader:
             @param synced as int
             @param mtime as int
             @param storage_type as StorageType
+            @param year as int/None
             @return (added as bool, album_id as int)
             @commit needed
         """
@@ -638,16 +679,10 @@ class TagReader:
             parent = f.get_parent()
             if parent is not None:
                 uri = parent.get_uri()
-        album_id = App().albums.get_id(album_name, mb_album_id, artist_ids)
-        # Check storage type did not changed, remove album then
-        if album_id is not None:
-            current_storage_type = App().albums.get_storage_type(album_id)
-            if current_storage_type != storage_type:
-                App().tracks.remove_album(album_id)
-                App().tracks.clean(False)
-                App().albums.clean(False)
-                App().artists.clean(False)
-                album_id = None
+        # A record is one of its own kind: what somebody opens from elsewhere
+        # has nothing to do with the collection's
+        album_id = App().albums.get_id(album_name, mb_album_id, artist_ids,
+                                       storage_type, uri, year)
         if album_id is None:
             added = True
             album_id = App().albums.add(album_name, mb_album_id, lp_album_id,
@@ -674,19 +709,23 @@ class TagReader:
         try:
             for i in range(tags.get_tag_size("extended-comment")):
                 (exists, read) = tags.get_string_index("extended-comment", i)
-                for key in keys:
-                    if exists and read.startswith(key + "="):
-                        items.append("".join(read.split("=")[1:]))
+                # Large or small letters are the same there
+                (key, equals, value) = (read or "").partition("=")
+                if exists and key.upper() in keys and value not in items:
+                    items.append(value)
         except Exception as e:
             Logger.error("TagReader::__get_extended(): %s", e)
         return ";".join(items)
 
-    def __get(self, tags, keys):
+    def __get(self, tags, keys, is_one=False):
         """
             Return tag from tags following keys
             Only handles string/uint/double
             @param tags as Gst.TagList
             @param keys as [str]
+            @param is_one as bool => there is one title, but there may be
+                   several artists. A file with two kinds of tag says all
+                   of it twice
             @return Tag as str/int/double. Empty string if does not exist
         """
         if tags is None:
@@ -697,7 +736,8 @@ class TagReader:
                 for i in range(tags.get_tag_size(key)):
                     if key in self.__STRING:
                         (exists, read) = tags.get_string_index(key, i)
-                        if exists and read.strip(" "):
+                        if exists and read.strip(" ") and read.casefold()\
+                                not in [item.casefold() for item in items]:
                             items.append(read)
                     elif key in self.__INT:
                         (exists, read) = tags.get_uint_index(key, i)
@@ -711,7 +751,7 @@ class TagReader:
                         Logger.error("Missing key" % key)
         except Exception as e:
             Logger.error("TagReader::__get(): %s", e)
-        return ";".join(items)
+        return ";".join(items[:1] if is_one else items)
 
     def __get_private_bytes(self, tags, key):
         """
@@ -729,7 +769,8 @@ class TagReader:
                     i)
                 if not exists:
                     continue
-                (exists, m) = sample.get_buffer().map(Gst.MapFlags.READ)
+                buffer = sample.get_buffer()
+                (exists, m) = buffer.map(Gst.MapFlags.READ)
                 if not exists:
                     continue
                 # Gstreamer 1.18 API breakage
@@ -737,6 +778,7 @@ class TagReader:
                     b = m.data.tobytes()
                 except:
                     b = m.data
+                buffer.unmap(m)
 
                 if b[0:len(encoded_key)] != encoded_key:
                     continue
@@ -755,6 +797,8 @@ class TagReader:
         """
         try:
             b = self.__get_private_bytes(tags, key)
+            if not b:
+                return ""
             if lang:
                 frame = FrameLangTag(b)
             else:

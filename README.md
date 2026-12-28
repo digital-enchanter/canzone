@@ -1,6 +1,6 @@
 # Canzone
 
-Your music as a wall of covers. A music player for Linux. Two short films show it moving: [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/).
+Your music as a wall of covers. A music player for Linux. Short films show it moving: [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/).
 
 ![A wall of record covers, with a line across the top that shows the songs that play one after another](docs/wall.jpg)
 

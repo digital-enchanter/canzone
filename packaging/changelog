@@ -1,0 +1,22 @@
+canzone (1.1.0) unstable; urgency=medium
+
+  * The wall by name or by date, with a card for every letter or month, and
+    on shelves: pull one with the mouse. A click on a card goes anywhere.
+  * One tool at the right edge for shapes, sizes and order.
+  * Eight backgrounds, and five kinds of letters, narrow or square.
+  * A click inside a later song on the line plays it from there; a click on
+    the white mark stops and goes on.
+  * The line has a second way: the white mark stays in the middle with play
+    and pause on it, and the songs are pulled under it (Preferences, The line).
+  * A right click on a song of the line: play next, star, playlists, mix.
+  * The card that says a new song has buttons: back, stop or play, next.
+  * Photographs of your artists from Wikimedia Commons, only if you say yes.
+  * Needs far less memory, and a long list of faults is mended.
+
+ -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+
+canzone (1.0.0) unstable; urgency=medium
+
+  * The first one.
+
+ -- Digital Enchanter <contact@digitalenchanter.org>  Sun, 27 Dec 2026 15:16:47 +0000

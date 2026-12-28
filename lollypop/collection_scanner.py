@@ -11,9 +11,12 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+from collections import deque
 from datetime import datetime
+from gettext import gettext as _
 
-from gi.repository import GLib, GObject, Gio, Gtk
+import re
+from gi.repository import GLib, GObject, Gio
 
 from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_NAME, \
                               FILE_ATTRIBUTE_STANDARD_TYPE, \
@@ -21,36 +24,116 @@ from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_NAME, \
                               FILE_ATTRIBUTE_STANDARD_IS_SYMLINK,\
                               FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET,\
                               FILE_ATTRIBUTE_TIME_MODIFIED,\
-                              FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE
+                              FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,\
+                              FILE_ATTRIBUTE_ID_FILE
 
-from time import time, sleep
-from urllib.parse import urlparse
+from time import time, monotonic
+from queue import Empty, Queue
+from threading import Event, RLock, current_thread
+from urllib.parse import unquote, urlparse
 from multiprocessing import cpu_count
 
 from lollypop.collection_item import CollectionItem
 from lollypop.inotify import Inotify
 from lollypop.define import App, ScanType, Type, StorageType, ScanUpdate
-from lollypop.define import FileType
+from lollypop.define import FileType, LovedFlags
 from lollypop.sqlcursor import SqlCursor
 from lollypop.tagreader import TagReader, Discoverer
-from lollypop import wall_names
+from lollypop import wall_names, wall_tags
 from lollypop.logger import Logger
 from lollypop.wall_theme import NAME
-from lollypop.database_history import History
+from lollypop.database_history import History, Stats
 from lollypop.objects_track import Track
-from lollypop.utils_file import is_audio, is_pls, get_mtime, get_file_type
+from lollypop.utils_file import is_audio, get_mtime, get_file_type
 from lollypop.utils_album import tracks_to_albums
-from lollypop.utils import emit_signal, profile, split_list
+from lollypop.utils import emit_signal, profile
 from lollypop.utils import get_lollypop_album_id, get_lollypop_track_id
 
 
-SCAN_QUERY_INFO = "{},{},{},{},{},{}".format(
+SCAN_QUERY_INFO = "{},{},{},{},{},{},{}".format(
                                        FILE_ATTRIBUTE_STANDARD_NAME,
                                        FILE_ATTRIBUTE_STANDARD_TYPE,
                                        FILE_ATTRIBUTE_STANDARD_IS_HIDDEN,
                                        FILE_ATTRIBUTE_STANDARD_IS_SYMLINK,
                                        FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET,
-                                       FILE_ATTRIBUTE_TIME_MODIFIED)
+                                       FILE_ATTRIBUTE_TIME_MODIFIED,
+                                       FILE_ATTRIBUTE_ID_FILE)
+
+PATIENCE = 60       # seconds for one file: then it is left alone
+MOST_LOST = 8       # so many that never answer, and the drive is gone
+
+MUSIC = re.compile(r"\.(mp3|flac|wav|m4a|m4b|mp4|ogg|oga|opus|aac|wma|ape|wv|"
+                   r"aiff?|mka|mpc|dsf|dff|tta|spx|webm)$", re.I)
+
+
+def is_aside(name, is_folder=True):
+    """
+        Is something hidden no music? What programs keep for themselves is
+        called ".Trash-1000", ".stversions" or "._Song.mp3", and what a list
+        in its folder hides has no dot. But "...And Justice for All" and
+        ".38 Special" are records. And ".01 Song.flac.Xy12Zq" is a file that
+        is still being copied
+        @param name as str => of a file or folder that is hidden
+        @param is_folder as bool
+        @return bool
+    """
+    return name[:1] != "." or name[1:2].isalpha() or name[1:2] == "_" or\
+        not is_folder and MUSIC.search(name) is None
+
+
+def under(folder):
+    """
+        How the address of whatever lies in a folder begins
+        @param folder as str => uri
+        @return str
+    """
+    return folder.rstrip("/") + "/"
+
+
+def readable(name):
+    """
+        A file's name as text: old ones aren't always UTF-8
+        @param name as str => bytes that are no text are stand-ins in it
+        @return str
+    """
+    return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def name_of(uri):
+    """
+        The file's name in an address
+        @param uri as str
+        @return str
+    """
+    return readable(unquote(uri.rsplit("/", 1)[-1],
+                            errors="surrogateescape"))
+
+
+class Run:
+    """
+        One reading of the library. There is one at a time
+    """
+    def __init__(self, scan_type, uris):
+        """
+            Init run
+            @param scan_type as ScanType
+            @param uris as [str] => folders
+        """
+        self.scan_type = scan_type
+        self.uris = uris
+        self.stopped = Event()
+        self.files = deque()        # still to be read: (mtime, uri)
+        self.tags = Queue()         # read, not saved yet: (uri, tags)
+        self.at = {}                # thread: (uri, since when)
+        self.lost = set()           # threads that never came back from a file
+        self.present = set()        # every file there is
+        self.songs = None           # see CollectionScanner.__find_moved()
+        self.albums = set()         # those whose songs were read or left
+        self.notified = set()
+        self.has_changed = False
+        self.count = 0
+        self.total = 1
+        self.fraction = 0
 
 
 class CollectionScanner(GObject.GObject, TagReader):
@@ -68,16 +151,14 @@ class CollectionScanner(GObject.GObject, TagReader):
             Init collection scanner
         """
         GObject.GObject.__init__(self)
-        self.__thread = None
-        self.__tags = {}
-        self.__items = []
-        self.__notified_ids = []
+        self.__run = None
+        self.__next = None
+        # Whoever saves songs has the library for itself: a reading, or a
+        # file that somebody opens meanwhile
+        self.__saving = RLock()
         self.__pending_new_artist_ids = []
         self.__history = History()
         self.kept_dates = {}
-        self.__progress_total = 1
-        self.__progress_count = 0
-        self.__progress_fraction = 0
         self.__disable_compilations = not App().settings.get_value(
                 "show-compilations")
         if App().settings.get_value("auto-update"):
@@ -94,28 +175,32 @@ class CollectionScanner(GObject.GObject, TagReader):
         """
         self.__disable_compilations = not App().settings.get_value(
                 "show-compilations")
+        if scan_type == ScanType.EXTERNAL:
+            # A file somebody opens doesn't wait for a reading that goes on
+            if uris:
+                App().task_helper.run(self.__open, list(uris))
+            return
+        if self.is_locked():
+            # One at a time, and none is broken off: what is asked meanwhile
+            # comes after it
+            (waits, more) = self.__next or (scan_type, [])
+            if ScanType.FULL in (waits, scan_type):
+                self.__next = (ScanType.FULL, [])
+            else:
+                self.__next = (scan_type,
+                               more + [u for u in uris if u not in more])
+            return
+        if scan_type == ScanType.FULL:
+            uris = App().settings.get_music_uris()
+        if not uris:
+            return
         App().lookup_action("update_db").set_enabled(False)
-        # Stop previous scan
-        if self.is_locked() and scan_type != ScanType.EXTERNAL:
-            self.stop()
-            GLib.timeout_add(250, self.update, scan_type, uris)
-            return
-        elif App().ws_director.collection_ws is not None and\
-                not App().ws_director.collection_ws.stop():
-            GLib.timeout_add(250, self.update, scan_type, uris)
-            return
-        else:
-            if scan_type == ScanType.FULL:
-                uris = App().settings.get_music_uris()
-            if not uris:
-                return
-            # Register to progressbar
-            if scan_type != ScanType.EXTERNAL:
-                App().window.container.progress.add(self)
-                App().window.container.progress.set_fraction(0, self)
-            Logger.info("Scan started")
-            # Launch scan in a separate thread
-            self.__thread = App().task_helper.run(self.__scan, scan_type, uris)
+        App().window.container.progress.add(self)
+        App().window.container.progress.set_fraction(0, self)
+        Logger.info("Scan started")
+        self.__run = Run(scan_type, list(uris))
+        # Launch scan in a separate thread
+        App().task_helper.run(self.__scan, self.__run)
 
     def save_album(self, item):
         """
@@ -151,15 +236,17 @@ class CollectionScanner(GObject.GObject, TagReader):
                                                item.album_rate,
                                                item.album_synced,
                                                item.album_mtime,
-                                               item.storage_type)
+                                               item.storage_type,
+                                               item.year)
         if item.year is not None:
             App().albums.set_year(item.album_id, item.year)
             App().albums.set_timestamp(item.album_id, item.timestamp)
 
-    def save_track(self, item):
+    def save_track(self, item, track_id=None):
         """
             Add track to DB
             @param item as CollectionItem
+            @param track_id as int/None => the number it had
         """
         Logger.debug(
             "CollectionScanner::save_track(): Add artists %s" % item.artists)
@@ -206,7 +293,8 @@ class CollectionScanner(GObject.GObject, TagReader):
                                          item.mb_track_id,
                                          item.lp_track_id,
                                          item.bpm,
-                                         item.storage_type)
+                                         item.storage_type,
+                                         track_id)
         Logger.debug("CollectionScanner::save_track(): Update track")
         self.update_track(item)
         Logger.debug("CollectionScanner::save_track(): Update album")
@@ -260,91 +348,21 @@ class CollectionScanner(GObject.GObject, TagReader):
         for genre_id in item.genre_ids:
             App().tracks.add_genre(item.track_id, genre_id)
 
-    def del_from_db(self, uri, backup):
-        """
-            Delete track from db
-            @param uri as str
-            @param backup as bool
-            @return (popularity, ltime, mtime,
-                     loved album, album_popularity, album_rate)
-        """
-        try:
-            track_id = App().tracks.get_id_by_uri(uri)
-            duration = App().tracks.get_duration(track_id)
-            album_id = App().tracks.get_album_id(track_id)
-            album_artist_ids = App().albums.get_artist_ids(album_id)
-            artist_ids = App().tracks.get_artist_ids(track_id)
-            track_pop = App().tracks.get_popularity(track_id)
-            track_rate = App().tracks.get_rate(track_id)
-            track_ltime = App().tracks.get_ltime(track_id)
-            album_mtime = App().tracks.get_mtime(track_id)
-            track_loved = App().tracks.get_loved(track_id)
-            album_pop = App().albums.get_popularity(album_id)
-            album_rate = App().albums.get_rate(album_id)
-            album_loved = App().albums.get_loved(album_id)
-            album_synced = App().albums.get_synced(album_id)
-            if backup:
-                f = Gio.File.new_for_uri(uri)
-                name = f.get_basename()
-                self.__history.add(name, duration, track_pop, track_rate,
-                                   track_ltime, album_mtime, track_loved,
-                                   album_loved, album_pop, album_rate,
-                                   album_synced)
-            App().tracks.remove(track_id)
-            genre_ids = App().tracks.get_genre_ids(track_id)
-            App().albums.clean()
-            App().genres.clean()
-            App().artists.clean()
-            App().cache.clear_durations(album_id)
-            SqlCursor.commit(App().db)
-            item = CollectionItem(album_id=album_id)
-            if not App().albums.get_name(album_id):
-                item.artist_ids = []
-                for artist_id in album_artist_ids + artist_ids:
-                    if not App().artists.get_name(artist_id):
-                        item.artist_ids.append(artist_id)
-                item.genre_ids = []
-                for genre_id in genre_ids:
-                    if not App().genres.get_name(genre_id):
-                        item.genre_ids.append(genre_id)
-                emit_signal(self, "updated", item, ScanUpdate.REMOVED)
-            else:
-                # Force genre for album
-                genre_ids = App().tracks.get_album_genre_ids(album_id)
-                App().albums.set_genre_ids(album_id, genre_ids)
-                emit_signal(self, "updated", item, ScanUpdate.MODIFIED)
-            return (track_pop, track_rate, track_ltime, album_mtime,
-                    track_loved, album_loved, album_pop, album_rate)
-        except Exception as e:
-            Logger.error("CollectionScanner::del_from_db: %s" % e)
-        return (0, 0, 0, 0, False, False, 0, 0)
-
     def is_locked(self):
         """
             True if db locked
             @return bool
         """
-        return self.__thread is not None and self.__thread.is_alive()
+        return self.__run is not None
 
     def stop(self):
         """
-            Stop scan
+            Stop scan. Nothing is lost by it: a song is only taken out when
+            what was read of it anew is put in
         """
-        self.__thread = None
-
-    def reset_database(self):
-        """
-            Reset database
-        """
-        from lollypop.app_notification import AppNotification
-        App().window.container.progress.add(self)
-        App().window.container.progress.set_fraction(0, self)
-        self.__progress_fraction = 0
-        notification = AppNotification(_("Resetting database"), [], [], 10000)
-        notification.show()
-        App().window.container.add_overlay(notification)
-        notification.set_reveal_child(True)
-        App().task_helper.run(self.__reset_database)
+        self.__next = None
+        if self.__run is not None:
+            self.__run.stopped.set()
 
     @property
     def inotify(self):
@@ -357,48 +375,18 @@ class CollectionScanner(GObject.GObject, TagReader):
 #######################
 # PRIVATE             #
 #######################
-    def __reset_database(self):
-        """
-            Reset database
-        """
-        def update_ui():
-            App().window.container.go_home()
-            App().scanner.update(ScanType.FULL)
-        App().player.stop()
-        if App().ws_director.collection_ws is not None:
-            App().ws_director.collection_ws.stop()
-        uris = App().tracks.get_uris()
-        i = 0
-        SqlCursor.add(App().db)
-        SqlCursor.add(self.__history)
-        count = len(uris)
-        for uri in uris:
-            self.del_from_db(uri, True)
-            self.__update_progress(i, count, 0.01)
-            i += 1
-        App().tracks.del_persistent(False)
-        App().tracks.clean(False)
-        App().albums.clean(False)
-        App().artists.clean(False)
-        App().genres.clean(False)
-        App().cache.clear_table("duration")
-        SqlCursor.commit(App().db)
-        SqlCursor.remove(App().db)
-        SqlCursor.commit(self.__history)
-        SqlCursor.remove(self.__history)
-        GLib.idle_add(update_ui)
-
-    def __update_progress(self, current, total, allowed_diff):
+    def __update_progress(self, run, more, allowed_diff=0.001):
         """
             Update progress bar status
-            @param current as int
-            @param total as int
+            @param run as Run
+            @param more as int => done since the last time
             @param allowed_diff as float => allows to prevent
                                             main loop flooding
         """
-        new_fraction = current / total
-        if new_fraction > self.__progress_fraction + allowed_diff:
-            self.__progress_fraction = new_fraction
+        run.count += more
+        new_fraction = min(1, run.count / run.total)
+        if new_fraction > run.fraction + allowed_diff:
+            run.fraction = new_fraction
             GLib.idle_add(App().window.container.progress.set_fraction,
                           new_fraction, self)
 
@@ -407,23 +395,34 @@ class CollectionScanner(GObject.GObject, TagReader):
             Notify from main thread when scan finished
             @param items as [CollectionItem]
         """
-        track_ids = [item.track_id for item in items]
-        self.__thread = None
+        self.__run = None
         Logger.info("Scan finished")
         App().lookup_action("update_db").set_enabled(True)
         App().window.container.progress.set_fraction(1.0, self)
-        self.stop()
-        emit_signal(self, "scan-finished", track_ids)
+        emit_signal(self, "scan-finished", [item.track_id for item in items])
         # Update max count value
         App().albums.update_max_count()
         # Update featuring
         App().artists.update_featuring()
-        if App().ws_director.collection_ws is not None:
-            App().ws_director.collection_ws.start()
+        if self.__next is not None:
+            (scan_type, uris) = self.__next
+            self.__next = None
+            GLib.idle_add(self.update, scan_type, uris)
 
-    def __add_monitor(self, dirs):
+    def __say_away(self, folders):
+        """
+            A music folder isn't there, or is empty, and songs are known in it
+            @param folders as [str]
+        """
+        names = ", ".join(unquote(f)[7:] if f.startswith("file://") else f
+                          for f in folders)
+        App().notify.send(NAME, _("Your music isn't there today: %s. Its "
+                                  "records stay on the wall.") % names)
+
+    def __add_monitor(self, run, dirs):
         """
             Monitor any change in a list of directory
+            @param run as Run
             @param dirs as str or list of directory to be monitored
         """
         if self.__inotify is None:
@@ -431,16 +430,16 @@ class CollectionScanner(GObject.GObject, TagReader):
         # Add monitors on dirs
         for d in dirs:
             # Handle a stop request
-            if self.__thread is None:
+            if run.stopped.is_set():
                 break
             if d.startswith("file://"):
                 self.__inotify.add_monitor(d)
 
     @profile
-    def __get_objects_for_uris(self, scan_type, uris):
+    def __get_objects_for_uris(self, run, uris):
         """
             Get all tracks and dirs in uris
-            @param scan_type as ScanType
+            @param run as Run/None => a reading that may be stopped
             @param uris as string
             @return ([(int, str)], [str], [str])
                     ([(mtime, file)], [dir], [stream])
@@ -448,126 +447,128 @@ class CollectionScanner(GObject.GObject, TagReader):
         files = []
         dirs = []
         streams = []
-        walk_uris = []
-        # Check collection exists
+        walk = deque()
+        links = deque()
+        seen = set()
         for uri in uris:
-            parsed = urlparse(uri)
-            if parsed.scheme in ["http", "https"]:
+            if urlparse(uri).scheme in ["http", "https"]:
                 streams.append(uri)
             else:
-                f = Gio.File.new_for_uri(uri)
-                if f.query_exists():
-                    walk_uris.append(uri)
-                else:
-                    return ([], [], [])
-
-        while walk_uris:
-            uri = walk_uris.pop(0)
+                walk.append(uri)
+        # User do not want internal symlinks
+        no_links = App().settings.get_value("ignore-symlinks")
+        while walk or links:
+            # Handle a stop request
+            if run is not None and run.stopped.is_set():
+                break
+            # What is only linked comes last: a folder is known by its own
+            # place, and one that was seen isn't walked again. Links may
+            # lead in circles
+            uri = walk.popleft() if walk else links.popleft()
             try:
                 # Directly add files, walk through directories
                 f = Gio.File.new_for_uri(uri)
                 info = f.query_info(SCAN_QUERY_INFO,
                                     Gio.FileQueryInfoFlags.NONE,
                                     None)
-                if info.get_file_type() == Gio.FileType.DIRECTORY:
-                    dirs.append(uri)
-                    infos = f.enumerate_children(SCAN_QUERY_INFO,
-                                                 Gio.FileQueryInfoFlags.NONE,
-                                                 None)
-                    for info in infos:
-                        f = infos.get_child(info)
-                        child_uri = f.get_uri()
-                        if info.get_is_hidden():
-                            continue
-                        # User do not want internal symlinks
-                        elif info.get_is_symlink() and\
-                                App().settings.get_value("ignore-symlinks"):
-                            continue
-                        walk_uris.append(child_uri)
-                    infos.close(None)
-                # Only happens if files passed as args
-                else:
-                    mtime = get_mtime(info)
-                    files.append((mtime, uri))
+                if info.get_file_type() == Gio.FileType.REGULAR:
+                    # Only happens if files passed as args
+                    files.append((get_mtime(info), uri))
+                    continue
+                elif info.get_file_type() != Gio.FileType.DIRECTORY:
+                    continue
+                own = info.get_attribute_string(FILE_ATTRIBUTE_ID_FILE)
+                if own and own in seen or uri.count("/") > 100:
+                    continue
+                seen.add(own)
+                dirs.append(uri)
+                infos = f.enumerate_children(SCAN_QUERY_INFO,
+                                             Gio.FileQueryInfoFlags.NONE,
+                                             None)
+                for info in infos:
+                    kind = info.get_file_type()
+                    if info.get_is_hidden() and is_aside(
+                            info.get_name(), kind == Gio.FileType.DIRECTORY):
+                        continue
+                    elif info.get_is_symlink() and no_links:
+                        continue
+                    child_uri = infos.get_child(info).get_uri()
+                    if kind == Gio.FileType.DIRECTORY:
+                        (links if info.get_is_symlink() else walk).append(
+                            child_uri)
+                    elif kind == Gio.FileType.REGULAR:
+                        # A pipe or a device would never end
+                        files.append((get_mtime(info), child_uri))
+                infos.close(None)
             except Exception as e:
                 Logger.error("CollectionScanner::__get_objects_for_uris(): %s"
                              % e)
-        files.sort(reverse=True)
         return (files, dirs, streams)
 
     @profile
-    def __scan(self, scan_type, uris):
+    def __scan(self, run):
         """
             Scan music collection for music files
-            @param scan_type as ScanType
-            @param uris as [str]
+            @param run as Run
             @thread safe
         """
+        items = []
         try:
-            self.__items = []
             App().art.clean_rounded()
             (files, dirs, streams) = self.__get_objects_for_uris(
-                scan_type, uris)
-            if len(uris) != len(streams) and not files:
-                self.__flatpak_migration()
-                App().notify.send(NAME,
-                                  _("Scan disabled, missing collection"))
-                App().settings.set_value("flatpak-access-migration",
-                                         GLib.Variant("b", True))
+                run, run.uris)
+            if run.stopped.is_set():
                 return
-            if scan_type == ScanType.NEW_FILES:
-                db_uris = App().tracks.get_uris(uris)
-            else:
-                db_uris = App().tracks.get_uris()
-
-            # Get mtime of all tracks to detect which has to be updated
-            db_mtimes = App().tracks.get_mtimes()
+            run.present = {uri for (mtime, uri) in files}
+            # A music folder that isn't there today, or is empty, is a drive
+            # that is away: its songs stay in the library
+            roots = [under(uri) for uri in App().settings.get_music_uris()]
+            away = [root for root in roots if self.__is_away(run, root)]
+            known = App().tracks.get_uris()
+            missed = [root for root in away
+                      if any(uri.startswith(root) for uri in known)]
+            if missed and run.scan_type == ScanType.FULL:
+                GLib.idle_add(self.__say_away, missed)
+            mtimes = App().tracks.get_mtimes()
+            files.sort(reverse=True)
+            run.files.extend(files)
             # * 2 => Scan + Save
-            self.__progress_total = len(files) * 2 + len(streams)
-            self.__progress_count = 0
-            self.__progress_fraction = 0
+            run.total = len(files) * 2 + 1
             # Min: 1 thread, Max: 5 threads
-            count = max(1, min(5, cpu_count() // 2))
-            split_files = split_list(files, count)
-            self.__tags = {}
-            self.__notified_ids = []
-            self.__pending_new_artist_ids = []
-            threads = []
-            for files in split_files:
-                thread = App().task_helper.run(self.__scan_files,
-                                               files, db_mtimes,
-                                               scan_type)
-                threads.append(thread)
-            while threads:
-                sleep(0.1)
-                thread = threads[0]
-                if not thread.is_alive():
-                    threads.remove(thread)
-
-            SqlCursor.add(App().db)
-            if scan_type == ScanType.EXTERNAL:
-                storage_type = StorageType.EXTERNAL
-            else:
-                storage_type = StorageType.COLLECTION
-            self.__items += self.__save_in_db(storage_type)
-            # Add streams to DB, only happening on command line/m3u files
-            self.__items += self.__save_streams_in_db(streams, storage_type)
-
-            self.__remove_old_tracks(db_uris, scan_type)
-
-            if scan_type == ScanType.EXTERNAL:
-                albums = tracks_to_albums(
-                    [Track(item.track_id) for item in self.__items])
-                App().player.play_albums(albums)
-            else:
-                self.__add_monitor(dirs)
-                GLib.idle_add(self.__finish, self.__items)
-            self.__tags = {}
-            self.__items = []
-            self.__pending_new_artist_ids = []
+            readers = [App().task_helper.run(self.__read_files, run, mtimes)
+                       for i in range(max(1, min(5, cpu_count() // 2)))]
+            items = self.__save_while_read(run, readers, mtimes)
+            if run.stopped.is_set():
+                return
+            self.__remove_old_tracks(run, known, roots, away)
+            self.__tidy(run)
+            self.__add_monitor(run, dirs)
         except Exception as e:
             Logger.warning("CollectionScanner::__scan(): %s", e)
-        SqlCursor.remove(App().db)
+        finally:
+            GLib.idle_add(self.__finish, items)
+
+    def __is_away(self, run, root):
+        """
+            True if there is no music in a music folder
+            @param run as Run
+            @param root as str => see under()
+            @return bool
+        """
+        if any(uri.startswith(root) for uri in run.present):
+            return False
+        elif run.scan_type == ScanType.FULL:
+            return True
+        # Only some folders were walked
+        try:
+            infos = Gio.File.new_for_uri(root).enumerate_children(
+                FILE_ATTRIBUTE_STANDARD_NAME, Gio.FileQueryInfoFlags.NONE,
+                None)
+            is_empty = infos.next_file(None) is None
+            infos.close(None)
+            return is_empty
+        except GLib.Error:
+            return True
 
     def __scan_to_handle(self, uri):
         """
@@ -582,187 +583,334 @@ class CollectionScanner(GObject.GObject, TagReader):
                 f = Gio.File.new_for_uri(uri)
                 info = f.query_info(FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
                                     Gio.FileQueryInfoFlags.NONE)
-                if is_pls(info):
-                    file_type = FileType.PLS
-                elif is_audio(info):
+                if is_audio(info):
                     file_type = FileType.AUDIO
-            if file_type == FileType.PLS:
-                Logger.debug("Importing playlist %s" % uri)
-                if App().settings.get_value("import-playlists"):
-                    App().playlists.import_tracks(uri)
-            elif file_type == FileType.AUDIO:
-                Logger.debug("Importing audio %s" % uri)
-                return True
+            return file_type == FileType.AUDIO
         except Exception as e:
             Logger.error("CollectionScanner::__scan_to_handle(): %s" % e)
         return False
 
-    def __scan_files(self, files, db_mtimes, scan_type):
+    def __read_files(self, run, mtimes):
         """
-            Scan music collection for new audio files
-            @param files as [str]
-            @param db_mtimes as {}
-            @param scan_type as ScanType
+            Read new and changed files, one after the other
+            @param run as Run
+            @param mtimes as {str: int} => what the library has
             @thread safe
         """
         discoverer = Discoverer()
-        try:
-            # Scan new files
-            for (mtime, uri) in files:
-                # Handle a stop request
-                if self.__thread is None and scan_type != ScanType.EXTERNAL:
-                    raise Exception("cancelled")
-                try:
-                    if not self.__scan_to_handle(uri):
-                        self.__progress_count += 2
-                        continue
-                    db_mtime = db_mtimes.get(uri, 0)
-                    if mtime > db_mtime:
-                        # Do not use mtime if not intial scan
-                        if db_mtimes:
-                            # A song only named anew keeps its old date
-                            mtime = self.kept_dates.pop(uri, int(time()))
-                        self.__tags[uri] = self.__get_tags(discoverer,
-                                                           uri, mtime)
-                        self.__progress_count += 1
-                        self.__update_progress(self.__progress_count,
-                                               self.__progress_total,
-                                               0.001)
+        me = current_thread()
+        while not run.stopped.is_set() and me not in run.lost:
+            try:
+                (mtime, uri) = run.files.popleft()
+            except IndexError:
+                break
+            if mtime <= mtimes.get(uri, 0):
+                self.__update_progress(run, 2, 0.1)
+                continue
+            run.at[me] = (uri, monotonic())
+            try:
+                if self.__scan_to_handle(uri):
+                    # Do not use mtime if not intial scan
+                    if mtimes:
+                        # A song only named anew keeps its old date. And one
+                        # from the future isn't read again and again
+                        mtime = self.kept_dates.pop(uri, max(mtime,
+                                                             int(time())))
+                    run.tags.put((uri, self.__get_tags(discoverer, uri,
+                                                       mtime)))
+                    self.__update_progress(run, 1)
+                else:
+                    self.__update_progress(run, 2, 0.1)
+            except Exception as e:
+                Logger.error("Scanning file: %s, %s" % (uri, e))
+        run.at.pop(me, None)
+
+    def __save_while_read(self, run, readers, mtimes):
+        """
+            Put what is read into the library, a few songs at a time: the
+            first covers hang soon, and nobody waits for the last file
+            @param run as Run
+            @param readers as [Thread]
+            @param mtimes as {str: int}
+            @return [CollectionItem]
+        """
+        items = []
+        while not run.stopped.is_set():
+            ready = []
+            try:
+                ready.append(run.tags.get(timeout=0.2))
+                while len(ready) < 40:
+                    ready.append(run.tags.get_nowait())
+            except Empty:
+                pass
+            if ready:
+                items += self.__save_in_db(run, ready, StorageType.COLLECTION)
+                self.__update_progress(run, len(ready))
+            for thread in list(readers):
+                (uri, since) = run.at.get(thread, ("", monotonic()))
+                if not thread.is_alive():
+                    readers.remove(thread)
+                elif monotonic() - since > PATIENCE:
+                    # A file on a drive that doesn't answer: the others go on
+                    # without it
+                    Logger.warning("Given up on %s", uri)
+                    run.lost.add(thread)
+                    readers.remove(thread)
+                    if len(run.lost) > MOST_LOST:
+                        run.stopped.set()
                     else:
-                        # We want to play files, so put them in items
-                        if scan_type == ScanType.EXTERNAL:
-                            track_id = App().tracks.get_id_by_uri(uri)
-                            item = CollectionItem(track_id=track_id)
-                            self.__items.append(item)
-                        self.__progress_count += 2
-                        self.__update_progress(self.__progress_count,
-                                               self.__progress_total,
-                                               0.1)
-                except Exception as e:
-                    Logger.error("Scanning file: %s, %s" % (uri, e))
+                        readers.append(App().task_helper.run(
+                            self.__read_files, run, mtimes))
+            if not readers and run.tags.empty():
+                break
+        return items
+
+    def __save_in_db(self, run, ready, storage_type):
+        """
+            Save songs into DB
+            @param run as Run/None => None: files somebody opened
+            @param ready as [(str, {})] => uri and tags
+            @param storage_type as StorageType
+            @return [CollectionItem]
+        """
+        items = []
+        with self.__saving:
+            SqlCursor.add(App().db)
+            try:
+                with SqlCursor(App().db) as sql:
+                    sql.execute("BEGIN IMMEDIATE")
+                    for (uri, tags) in ready:
+                        # All of a song or nothing
+                        sql.execute("SAVEPOINT song")
+                        try:
+                            items.append(self.__add2db(run, uri, tags,
+                                                       storage_type))
+                        except Exception as e:
+                            sql.execute("ROLLBACK TO song")
+                            Logger.error("Saving file: %s, %s" % (uri, e))
+                        sql.execute("RELEASE song")
+            finally:
+                SqlCursor.remove(App().db)
+        notified = set() if run is None else run.notified
+        for item in items:
+            if item.album_id not in notified:
+                notified.add(item.album_id)
+                emit_signal(self, "updated", item, ScanUpdate.ADDED if
+                            item.new_album else ScanUpdate.MODIFIED)
+        return items
+
+    def __get_stream(self, uri):
+        """
+            What there is to say of a stream
+            @param uri as str => http
+            @return {} => see __get_tags()
+        """
+        parsed = urlparse(uri)
+        return {"track_name": parsed.path, "artists": parsed.netloc,
+                "genres": None, "album_artists": parsed.netloc,
+                "album_name": parsed.netloc, "duration": 0,
+                "mb_album_id": "", "mb_track_id": "", "discnumber": 1}
+
+    def __open(self, uris):
+        """
+            Play what somebody opened: from the library if it is in there.
+            Else it comes in, for good if it lies in a music folder, or as a
+            guest until the program ends
+            @param uris as [str]
+            @thread safe
+        """
+        try:
+            discoverer = Discoverer()
+            roots = [under(uri) for uri in App().settings.get_music_uris()]
+            track_ids = []
+            for uri in uris:
+                (files, dirs, streams) = self.__get_objects_for_uris(None,
+                                                                     [uri])
+                ready = [(uri, self.__get_stream(uri)) for uri in streams]
+                for (mtime, uri) in sorted(files, key=lambda f: f[1]):
+                    track_id = App().tracks.get_id_by_uri(uri)
+                    if track_id is not None:
+                        track_ids.append(track_id)
+                    elif self.__scan_to_handle(uri):
+                        ready.append((uri, self.__get_tags(
+                            discoverer, uri, max(mtime, int(time())))))
+                for (uri, tags) in ready:
+                    is_own = any(uri.startswith(root) for root in roots)
+                    track_ids += [item.track_id for item in self.__save_in_db(
+                        None, [(uri, tags)], StorageType.COLLECTION if is_own
+                        else StorageType.EXTERNAL)]
+            if track_ids:
+                GLib.idle_add(self.__play, track_ids)
         except Exception as e:
-            Logger.warning("CollectionScanner::__scan_files(): % s" % e)
+            Logger.warning("CollectionScanner::__open(): %s", e)
 
-    def __save_in_db(self, storage_type):
+    def __play(self, track_ids):
         """
-            Save current tags into DB
-            @param storage_type as StorageType
-            @return [CollectionItem]
+            Play songs, in this order
+            @param track_ids as [int]
         """
-        items = []
-        for uri in list(self.__tags.keys()):
-            # Handle a stop request
-            if self.__thread is None:
-                raise Exception("cancelled")
-            Logger.debug("Adding file: %s" % uri)
-            tags = self.__tags[uri]
-            item = self.__add2db(uri, *tags, storage_type)
-            items.append(item)
-            self.__progress_count += 1
-            self.__update_progress(self.__progress_count,
-                                   self.__progress_total,
-                                   0.001)
-            if item.album_id not in self.__notified_ids:
-                self.__notified_ids.append(item.album_id)
-                self.__notify_ui(item)
-            del self.__tags[uri]
-        # Handle a stop request
-        if self.__thread is None:
-            raise Exception("cancelled")
-        return items
+        App().player.play_albums(tracks_to_albums(
+            [Track(track_id) for track_id in track_ids]))
 
-    def __save_streams_in_db(self, streams, storage_type):
-        """
-            Save http stream to DB
-            @param streams as [str]
-            @param storage_type as StorageType
-            @return [CollectionItem]
-        """
-        items = []
-        for uri in streams:
-            parsed = urlparse(uri)
-            item = self.__add2db(uri, parsed.path, parsed.netloc,
-                                 None, "", "", parsed.netloc,
-                                 parsed.netloc, "", False, 0, False, 0, 0, 0,
-                                 None, 0, "", "", "", "", 1, 0, 0, 0, 0, 0,
-                                 False, 0, False, storage_type)
-            items.append(item)
-            self.__progress_count += 1
-        return items
-
-    def __notify_ui(self, item):
-        """
-            Notify UI for item
-            @param items as CollectionItem
-        """
-        SqlCursor.commit(App().db)
-        if item.new_album:
-            emit_signal(self, "updated", item, ScanUpdate.ADDED)
-        else:
-            emit_signal(self, "updated", item, ScanUpdate.MODIFIED)
-
-    def __remove_old_tracks(self, uris, scan_type):
+    def __remove_old_tracks(self, run, uris, roots, away):
         """
             Remove non existent tracks from DB
-            @param scan_type as ScanType
+            @param run as Run
+            @param uris as [str] => what the library had
+            @param roots as [str] => the music folders, see under()
+            @param away as [str] => those that aren't there today
         """
-        if scan_type != ScanType.EXTERNAL and self.__thread is not None:
-            # We need to check files are always in collections
-            if scan_type == ScanType.FULL:
-                collections = App().settings.get_music_uris()
-            else:
-                collections = None
-            for uri in uris:
-                # Handle a stop request
-                if self.__thread is None:
-                    raise Exception("cancelled")
-                in_collection = True
-                if collections is not None:
-                    in_collection = False
-                    for collection in collections:
-                        if collection in uri:
-                            in_collection = True
-                            break
-                f = Gio.File.new_for_uri(uri)
-                if not in_collection:
-                    Logger.warning(
-                        "Removed, not in collection anymore: %s -> %s",
-                        uri, collections)
-                    self.del_from_db(uri, True)
-                elif not f.query_exists():
-                    Logger.warning("Removed, file has been deleted: %s", uri)
-                    self.del_from_db(uri, True)
+        gone = []
+        walked = tuple(under(uri) for uri in run.uris)
+        for uri in uris:
+            # Handle a stop request
+            if run.stopped.is_set():
+                return
+            if uri in run.present:
+                continue
+            root = next((r for r in roots if uri.startswith(r)), None)
+            if root is None:
+                if run.scan_type == ScanType.FULL:
+                    Logger.warning("Removed, not in collection anymore: %s",
+                                   uri)
+                    gone.append(uri)
+            elif root not in away and uri.startswith(walked) and\
+                    self.__is_gone(uri):
+                Logger.warning("Removed, file has been deleted: %s", uri)
+                gone.append(uri)
+        for n in range(0, len(gone), 40):
+            if run.stopped.is_set():
+                return
+            with self.__saving:
+                SqlCursor.add(App().db)
+                SqlCursor.add(self.__history)
+                try:
+                    for uri in gone[n:n + 40]:
+                        self.__take_out(run, uri)
+                finally:
+                    SqlCursor.remove(self.__history)
+                    SqlCursor.remove(App().db)
+
+    def __is_gone(self, uri):
+        """
+            True if there is no such file
+            @param uri as str
+            @return bool
+        """
+        return not Gio.File.new_for_uri(uri).query_exists()
+
+    def __take_out(self, run, uri):
+        """
+            Take a song out of the library, and remember what somebody did
+            with it
+            @param run as Run
+            @param uri as str
+        """
+        track_id = App().tracks.get_id_by_uri(uri)
+        if track_id is None:
+            # It moved, and was found again
+            return
+        (uri, duration, lp_track_id, album_id,
+         values) = App().tracks.get_known(track_id)
+        stats = Stats(*values)
+        if stats.popularity or stats.rate or stats.loved & LovedFlags.LOVED:
+            # The same song came in at another place before this one left
+            heir = App().tracks.get_heir(track_id, lp_track_id, duration)
+            if heir is not None:
+                App().tracks.inherit(heir[0], stats)
+                self.__follow(uri, heir[1])
+        self.__history.add(uri, lp_track_id, name_of(uri), duration, stats)
+        App().tracks.remove(track_id)
+        run.albums.add(album_id)
+        run.has_changed = True
+
+    def __follow(self, old, new):
+        """
+            A song got another address: what hangs on it comes along
+            @param old as str
+            @param new as str
+        """
+        App().playlists.follow(old, new)
+        wall_names.follow(old, new)
+
+    def __tidy(self, run):
+        """
+            Once, after all songs came and went: records, artists and genres
+            that nobody has any more
+            @param run as Run
+        """
+        if not run.has_changed and not run.albums:
+            return
+        with self.__saving:
+            SqlCursor.add(App().db)
+            try:
+                App().tracks.clean(False)
+                App().albums.clean(False)
+                for album_id in run.albums:
+                    if App().albums.get_name(album_id):
+                        App().albums.set_genre_ids(
+                            album_id,
+                            App().tracks.get_album_genre_ids(album_id))
+                App().genres.clean(False)
+                App().artists.clean(False)
+            finally:
+                SqlCursor.remove(App().db)
+        if run.has_changed:
+            emit_signal(self, "updated", CollectionItem(),
+                        ScanUpdate.REMOVED)
+
+    def __find_moved(self, run, uri, lp_track_id, duration):
+        """
+            The song in the library that had another address until now: a
+            folder or a file was renamed, or put somewhere else
+            @param run as Run
+            @param uri as str => a file the library doesn't know
+            @param lp_track_id as str
+            @param duration as int => ms
+            @return (int, str)/None => id and old uri
+        """
+        if run.songs is None:
+            run.songs = {}
+            for (track_id, old, ms, lp) in App().tracks.get_addresses():
+                if old not in run.present:
+                    run.songs.setdefault((ms or 0) // 1000, []).append(
+                        (track_id, old, ms or 0, lp))
+        found = []
+        second = duration // 1000
+        for (track_id, old, ms, lp) in [song for s in range(
+                second - 1, second + 2) for song in run.songs.get(s, [])]:
+            if abs(ms - duration) > 1000:
+                continue
+            # The same title, artists and album; the same name of the file;
+            # the same folder: each counts, and the length alone doesn't
+            likeness = 4 * (lp == lp_track_id) +\
+                (ms == duration) * (2 * (name_of(old) == name_of(uri)) +
+                                    (old.rsplit("/", 1)[0] ==
+                                     uri.rsplit("/", 1)[0]))
+            if likeness:
+                found.append((likeness, track_id, old, ms))
+        found.sort(reverse=True)
+        found = [song for song in found if self.__is_gone(song[2])]
+        if not found or len(found) > 1 and found[0][0] == found[1][0]:
+            # Several could be meant: then nobody is
+            return None
+        (likeness, track_id, old, ms) = found[0]
+        run.songs[ms // 1000] = [song for song in run.songs[ms // 1000]
+                                 if song[0] != track_id]
+        return (track_id, old)
 
     def __get_tags(self, discoverer, uri, track_mtime):
         """
-            Read track tags
+            Read track tags. The library isn't touched here
             @param discoverer as Discoverer
             @param uri as string
             @param track_mtime as int
-            @return ()
+            @return {} => what CollectionItem takes
         """
-        f = Gio.File.new_for_uri(uri)
         info = discoverer.get_info(uri)
         tags = info.get_tags()
-        name = f.get_basename()
+        name = readable(Gio.File.new_for_uri(uri).get_basename())
         duration = int(info.get_duration() / 1000000)
-        Logger.debug("CollectionScanner::add2db(): Restore stats")
-        # Restore stats
-        track_id = App().tracks.get_id_by_uri(uri)
-        if track_id is None:
-            track_id = App().tracks.get_id_by_basename_duration(name,
-                                                                duration)
-        if track_id is None:
-            (track_pop, track_rate, track_ltime,
-             album_mtime, track_loved, album_loved,
-             album_pop, album_rate, album_synced) = self.__history.get(
-                name, duration)
-        # Delete track and restore from it
-        else:
-            (track_pop, track_rate, track_ltime,
-             album_mtime, track_loved, album_loved,
-             album_pop, album_rate) = self.del_from_db(uri, True)
-
         Logger.debug("CollectionScanner::add2db(): Read tags")
         title = self.get_title(tags, name)
         version = self.get_version(tags)
@@ -773,6 +921,49 @@ class CollectionScanner(GObject.GObject, TagReader):
         aa_sortnames = self.get_album_artist_sortnames(tags)
         album_artists = self.get_album_artists(tags)
         album_name = self.get_album_name(tags)
+        genres = self.get_genres(tags)
+        discnumber = self.get_discnumber(tags)
+        discname = self.get_discname(tags)
+        tracknumber = self.get_tracknumber(tags, name)
+        compilation = self.get_compilation(tags)
+        (original_year, original_timestamp) = self.get_original_year(tags)
+        (year, timestamp) = self.get_year(tags)
+        mb_ids = [self.get_mb_album_id(tags), self.get_mb_track_id(tags),
+                  self.get_mb_artist_id(tags),
+                  self.get_mb_album_artist_id(tags)]
+        # Some files say more than GStreamer hears
+        more = wall_tags.read(uri) if wall_tags.is_better(uri) or\
+            year is None or not self.has_title(tags) else {}
+        if more:
+            title = more.get("title", [title])[0]
+            album_name = more.get("album", [album_name])[0]
+            artists = ";".join(more.get("artists", [artists]))
+            album_artists = ";".join(more.get("album_artists",
+                                              [album_artists]))
+            a_sortnames = ";".join(more.get("artists_sorted", [a_sortnames]))
+            aa_sortnames = ";".join(more.get("album_artists_sorted",
+                                             [aa_sortnames]))
+            genres = ";".join(more.get("genres", [genres]))
+            discname = ";".join(more.get("disc_name", [discname]))
+            for (what, now) in (("number", tracknumber),
+                                ("disc", discnumber)):
+                found = re.match(r"\s*(\d{1,6})", more.get(what, [""])[0])
+                if found and what == "number":
+                    tracknumber = int(found[1]) or now
+                elif found:
+                    discnumber = int(found[1]) or now
+            if "date" in more:
+                (year, timestamp) = self.get_date(more["date"][0])
+            if "original_date" in more:
+                (original_year, original_timestamp) = self.get_date(
+                    more["original_date"][0])
+            if "compilation" in more:
+                compilation = more["compilation"][0].lower() in (
+                    "1", "true", "yes")
+            for (i, what) in enumerate(("mb_album_id", "mb_track_id",
+                                        "mb_artist_id",
+                                        "mb_album_artist_id")):
+                mb_ids[i] = ";".join(more.get(what, [mb_ids[i]]))
         # What someone put right counts more than what the file says
         right = wall_names.names.get(uri, {})
         title = right.get("name") or title
@@ -782,26 +973,10 @@ class CollectionScanner(GObject.GObject, TagReader):
         if right.get("album"):
             album_name = right["album"]
             album_artists = right.get("artists") or album_artists
-        album_synced = 0
-        mb_album_id = self.get_mb_album_id(tags)
-        mb_track_id = self.get_mb_track_id(tags)
-        mb_artist_id = self.get_mb_artist_id(tags)
-        mb_album_artist_id = self.get_mb_album_artist_id(tags)
-        genres = self.get_genres(tags)
-        discnumber = self.get_discnumber(tags)
-        discname = self.get_discname(tags)
-        tracknumber = self.get_tracknumber(tags, name)
-        # We have popm in tags, override history one
-        tag_track_rate = self.get_popm(tags)
-        if tag_track_rate > 0:
-            track_rate = tag_track_rate
-        if album_mtime == 0:
-            album_mtime = track_mtime
+        (mb_album_id, mb_track_id, mb_artist_id, mb_album_artist_id) = mb_ids
+        track_rate = self.get_popm(tags)
         bpm = self.get_bpm(tags)
-        compilation = not self.__disable_compilations and\
-            self.get_compilation(tags)
-        (original_year, original_timestamp) = self.get_original_year(tags)
-        (year, timestamp) = self.get_year(tags)
+        compilation = compilation and not self.__disable_compilations
         if year is None:
             (year, timestamp) = (original_year, original_timestamp)
         elif original_year is None:
@@ -830,75 +1005,64 @@ class CollectionScanner(GObject.GObject, TagReader):
             album_artists = ""
             mb_album_artist_id = ""
             aa_sortnames = ""
-        return (title, artists, genres, a_sortnames, aa_sortnames,
-                album_artists, album_name, discname, album_loved, album_mtime,
-                album_synced, album_rate, album_pop, discnumber, year,
-                timestamp, original_year, original_timestamp,
-                mb_album_id, mb_track_id, mb_artist_id,
-                mb_album_artist_id, tracknumber, track_pop, track_rate, bpm,
-                track_mtime, track_ltime, track_loved, duration, compilation)
+        return {"track_name": title, "artists": artists, "genres": genres,
+                "a_sortnames": a_sortnames, "aa_sortnames": aa_sortnames,
+                "album_artists": album_artists, "album_name": album_name,
+                "discname": discname, "discnumber": discnumber, "year": year,
+                "timestamp": timestamp, "original_year": original_year,
+                "original_timestamp": original_timestamp,
+                "mb_album_id": mb_album_id, "mb_track_id": mb_track_id,
+                "mb_artist_id": mb_artist_id,
+                "mb_album_artist_id": mb_album_artist_id,
+                "tracknumber": tracknumber, "track_rate": track_rate,
+                "bpm": bpm, "track_mtime": track_mtime, "duration": duration,
+                "compilation": compilation}
 
-    def __add2db(self, uri, name, artists,
-                 genres, a_sortnames, aa_sortnames, album_artists, album_name,
-                 discname, album_loved, album_mtime, album_synced, album_rate,
-                 album_pop, discnumber, year, timestamp,
-                 original_year, original_timestamp, mb_album_id,
-                 mb_track_id, mb_artist_id, mb_album_artist_id,
-                 tracknumber, track_pop, track_rate, bpm, track_mtime,
-                 track_ltime, track_loved, duration, compilation,
-                 storage_type=StorageType.COLLECTION):
+    def __add2db(self, run, uri, tags, storage_type):
         """
-            Add new file to DB
+            Put a song into the library, or in the place of the same song as
+            it was before: it keeps its number, its star and its plays, also
+            under another address
+            @param run as Run/None
             @param uri as str
-            @param tags as *()
+            @param tags as {} => see __get_tags()
             @param storage_type as StorageType
             @return CollectionItem
         """
-        item = CollectionItem(uri=uri,
-                              track_name=name,
-                              artists=artists,
-                              genres=genres,
-                              a_sortnames=a_sortnames,
-                              aa_sortnames=aa_sortnames,
-                              album_artists=album_artists,
-                              album_name=album_name,
-                              discname=discname,
-                              album_loved=album_loved,
-                              album_mtime=album_mtime,
-                              album_synced=album_synced,
-                              album_rate=album_rate,
-                              album_pop=album_pop,
-                              discnumber=discnumber,
-                              year=year,
-                              timestamp=timestamp,
-                              original_year=original_year,
-                              original_timestamp=original_timestamp,
-                              mb_album_id=mb_album_id,
-                              mb_track_id=mb_track_id,
-                              mb_artist_id=mb_artist_id,
-                              mb_album_artist_id=mb_album_artist_id,
-                              tracknumber=tracknumber,
-                              track_pop=track_pop,
-                              track_rate=track_rate,
-                              bpm=bpm,
-                              track_mtime=track_mtime,
-                              track_ltime=track_ltime,
-                              track_loved=track_loved,
-                              duration=duration,
-                              compilation=compilation,
-                              storage_type=storage_type)
+        item = CollectionItem(uri=uri, storage_type=storage_type, **tags)
+        lp_track_id = get_lollypop_track_id(item.track_name, item.artists,
+                                            item.album_name, item.mb_track_id)
+        track_id = App().tracks.get_id_by_uri(uri)
+        old = None
+        if track_id is None and run is not None:
+            moved = self.__find_moved(run, uri, lp_track_id, item.duration)
+            if moved is not None:
+                (track_id, old) = moved
+        stats = None
+        if track_id is not None:
+            (was, duration, lp, album_id,
+             values) = App().tracks.get_known(track_id)
+            stats = Stats(*values)
+            App().tracks.remove(track_id)
+            if run is not None:
+                run.albums.add(album_id)
+        else:
+            stats = self.__history.get(uri, lp_track_id, name_of(uri),
+                                       item.duration, self.__is_gone)
+        if stats is not None:
+            # A rating in the file counts more than the one that is known
+            item.track_rate = item.track_rate or stats.rate
+            item.track_pop = stats.popularity
+            item.track_ltime = stats.ltime
+            item.track_loved = stats.loved
+            item.album_loved = stats.album_loved
+            item.album_pop = stats.album_popularity
+            item.album_rate = stats.album_rate
+            item.album_mtime = stats.mtime
+        item.album_mtime = item.album_mtime or item.track_mtime
         self.save_album(item)
-        self.save_track(item)
+        self.save_track(item, track_id)
+        if old is not None:
+            Logger.info("Moved: %s -> %s", old, uri)
+            self.__follow(old, uri)
         return item
-
-    def __flatpak_migration(self):
-        """
-            https://github.com/flathub/org.gnome.Lollypop/pull/108
-        """
-        if GLib.file_test("/app", GLib.FileTest.EXISTS) and\
-                not App().settings.get_value("flatpak-access-migration"):
-            from lollypop.assistant_flatpak import FlatpakAssistant
-            assistant = FlatpakAssistant()
-            assistant.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
-            assistant.set_transient_for(App().window)
-            GLib.timeout_add(1000, assistant.show)

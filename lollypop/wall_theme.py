@@ -28,7 +28,7 @@ from math import pi  # noqa: E402
 # bus by (dev/install-menu.sh reads both). The library's folder: define.py
 NAME = "Canzone"
 IDENTITY = "org.digitalenchanter.Canzone"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = "https://digitalenchanter.org/apps/canzone/"
 # How it introduces itself to the encyclopaedias it asks
 AGENT = "%s/%s ( %s )" % (NAME, VERSION, HOME)
@@ -50,31 +50,37 @@ MOVE_MS = 280     # the covers making room for an opened one
 
 CSS = """
 window.wall { background-color: #0d0e10; color: #eef0f3; }
-.wall headerbar { background: #0d0e10; background-image: none; border: 0;
+.wall headerbar { background: none; background-image: none; border: 0;
   box-shadow: none; min-height: 62px; padding: 0 6px 0 8px; }
 .wall headerbar button.titlebutton { color: #a9aeb7; background: none;
   border: 0; box-shadow: none; margin: 0; padding: 6px; }
 .wall headerbar button.titlebutton:hover { color: #ffffff; }
 .wall .corner { background-color: rgba(18, 20, 24, 0.90);
-  border-radius: 26px; padding: 2px 6px; }
+  border-radius: 24px; padding: 6px 2px; }
+.wall .corner button.icon { min-width: 36px; min-height: 36px;
+  margin: 2px 4px; }
+.wall .corner scale.volume highlight { background: #4a4f58; }
 .wall button.icon { background: none; background-image: none; border: 0;
   border-radius: 6px; box-shadow: none; padding: 0; min-width: 44px;
   min-height: 44px; outline-offset: -3px; }
-.wall button.icon:hover { background-color: #202329; }
-.wall button.place { min-width: 48px; min-height: 60px; border-radius: 0;
-  border-top: 3px solid transparent; border-bottom: 3px solid transparent; }
-.wall button.place:hover { background: none; }
-.wall button.place.here { border-top-color: #e9ebee; }
-.wall entry.find { background: #202329; background-image: none; border: 0;
+.wall button.icon:hover { background-color: rgba(255, 255, 255, 0.09); }
+.wall button.place { min-width: 40px; min-height: 40px; margin: 0 4px; }
+.wall button.turns { border-radius: 10px; }
+.wall button.turns.here, .wall button.turns.here:hover {
+  background-color: #eef0f3; }
+.wall.keys button.icon:focus { box-shadow: inset 0 0 0 2px #7a808a; }
+.wall scrolledwindow, .wall viewport, .wall clamp { background: none; }
+.wall entry.find { background: rgba(255, 255, 255, 0.085);
+  background-image: none; border: 0;
   border-radius: 21px; box-shadow: none; color: #eef0f3; min-height: 42px;
   padding: 0 16px; font-size: 15px; caret-color: #eef0f3; }
 .wall entry.find:focus { box-shadow: 0 0 0 2px #a9aeb7; }
 .wall entry.find image { color: #a9aeb7; }
-.wall .now { font-size: 14px; } .wall .now2 { font-size: 13px;
-  color: #a9aeb7; }
 .wall scale.volume trough { background: #4a4f58; border: 0; min-height: 3px;
   border-radius: 2px; } .wall scale.volume highlight { background: #eef0f3;
   border: 0; min-height: 3px; border-radius: 2px; }
+.wall scale.vertical.volume trough, .wall scale.vertical.volume highlight {
+  min-height: 0; min-width: 3px; }
 .wall scale.volume slider { background: #ffffff; border: 0; box-shadow: none;
   min-width: 12px; min-height: 12px; margin: -5px; border-radius: 6px; }
 .wall scrollbar { background: transparent; border: 0; }
@@ -84,10 +90,12 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall progressbar trough { background: transparent; border: 0;
   min-height: 2px; } .wall progressbar progress { background: #eef0f3;
   border: 0; min-height: 2px; }
-.wall treeview.view { background: #0d0e10; color: #eef0f3;
-  font-size: 14px; } .wall treeview.view:hover { background: #202329; }
-.wall treeview.view:selected { background: #2b2f36; color: #ffffff; }
-.wall treeview.view header button { background: #0d0e10; color: #a9aeb7;
+.wall treeview.view { background: none; color: #eef0f3;
+  font-size: 14px; }
+.wall treeview.view:hover { background: rgba(255, 255, 255, 0.08); }
+.wall treeview.view:selected { background: rgba(255, 255, 255, 0.13);
+  color: #ffffff; }
+.wall treeview.view header button { background: none; color: #a9aeb7;
   border: 0; box-shadow: none; }
 .wall undershoot, .wall overshoot { background: none; border: 0; }
 .wall label.title1 { font-size: 24px; }
@@ -96,16 +104,20 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall label.about, .wall .about label { color: #a9aeb7; font-size: 13px; }
 .wall .about title { padding: 4px 0; } .wall .about selection {
   background: #4a4f58; }
-.wall button.pill { background: #202329; background-image: none; border: 0;
+.wall button.pill { background: rgba(255, 255, 255, 0.1);
+  background-image: none; border: 0;
   border-radius: 19px; box-shadow: none; color: #eef0f3; font-size: 14px;
   min-height: 38px; padding: 0 20px; text-shadow: none; }
-.wall button.pill:hover, .wall button.pill:focus { background: #363b44; }
+.wall button.pill:hover, .wall button.pill:focus {
+  background: rgba(255, 255, 255, 0.2); }
 .wall button.pill:disabled { color: #6a707a; }
 .wall button.pill.first { background: #eef0f3; color: #111316; }
 .wall button.pill.first:hover, .wall button.pill.first:focus {
   background: #ffffff; }
 .wall button.pill.first:disabled { background: #4a4f58; color: #a9aeb7; }
 .wall button.pill:active { background: #4a4f58; color: #ffffff; }
+.wall .offer { background: rgba(24, 26, 31, .97); border-radius: 22px;
+  padding: 18px 20px 18px 24px; }
 .wall switch { background: #3a3f47; background-image: none; border: 0;
   border-radius: 14px; box-shadow: none; min-width: 48px; min-height: 28px;
   font-size: 1px; color: transparent; }
@@ -116,13 +128,23 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
   border-radius: 11px; box-shadow: none; min-width: 22px; min-height: 22px;
   margin: 3px; }
 .wall switch:checked slider { background: #111316; }
-.wall .choice { background: #202329; border-radius: 19px; }
+.wall .choice { background: rgba(255, 255, 255, 0.1);
+  border-radius: 19px; }
 .wall .choice button { background: none; background-image: none; border: 0;
   border-radius: 19px; box-shadow: none; color: #a9aeb7; font-size: 14px;
   min-height: 38px; padding: 0 18px; text-shadow: none; }
 .wall .choice button:hover { color: #ffffff; }
 .wall .choice button:checked { background: #eef0f3; color: #111316; }
 .wall .choice button:focus { box-shadow: 0 0 0 2px #7a808a; }
+.wall button.letter { background: none; background-image: none;
+  border: 2px solid transparent; border-radius: 8px; box-shadow: none;
+  color: #a9aeb7; font-size: 13px; padding: 6px 6px 4px; }
+.wall button.letter:hover { background: rgba(255, 255, 255, 0.08);
+  color: #eef0f3; }
+.wall button.letter:checked { border-color: #eef0f3; color: #eef0f3; }
+.wall button.letter:focus { background: rgba(255, 255, 255, 0.08); }
+.wall .back { background-color: rgba(18, 20, 24, 0.82); border-radius: 19px; }
+.wall .back button.pill { padding: 0 18px 0 11px; }
 .wall flowboxchild { padding: 0; } .wall flowboxchild:hover {
   background: none; }
 .wall .empty { color: #a9aeb7; font-size: 16px; }
@@ -130,7 +152,22 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 
 # Lines on a 24 by 24 ground, all in one stroke width
 ICONS = {
-    "recent": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    "recent": "".join('<rect x="%.1f" y="%.1f" width="5" height="5" rx=".9" '
+                      'fill="COLOR" stroke="none"/>' % (3.5 + i % 3 * 6,
+                                                        3.5 + i // 3 * 6)
+                      for i in range(9)),
+    "shelves": '<path d="M3.5 4h4.500v6H3.500zM10.500 4h4.500v6h-4.500z'
+               'M3.500 14h4.500v6H3.500zM10.500 14h4.500v6h-4.500z"/>'
+               '<path d="M18 5l2.700 2-2.700 2M18 15l2.700 2-2.700 2"/>',
+    "az": '<path d="M3 10.500L6.700 3l3.700 7.500M4.200 8.300h5M3.500 13.500'
+          'h6.400L3.500 21h6.400M17 4v16M13.700 16.700L17 20l3.300-3.300"/>',
+    "za": '<path d="M3 10.500L6.700 3l3.700 7.500M4.200 8.300h5M3.500 13.500'
+          'h6.400L3.500 21h6.400M17 20V4M13.700 7.300L17 4l3.300 3.300"/>',
+    "newest": '<circle cx="9.5" cy="12" r="6.7"/><path d="M9.500 8.200V12'
+              'l2.500 1.500M20 6v12M17.700 15.700L20 18l2.300-2.300"/>',
+    "oldest": '<circle cx="9.5" cy="12" r="6.7"/><path d="M9.500 8.200V12'
+              'l2.500 1.500M20 18V6M17.700 8.300L20 6l2.300 2.300"/>',
+    "most": '<path d="M4 6h16M4 12h11M4 18h6"/>',
     "shape-wall": '<rect x="4" y="4" width="6.6" height="6.6" rx=".6"/>'
                   '<rect x="13.4" y="4" width="6.6" height="6.6" rx=".6"/>'
                   '<rect x="4" y="13.4" width="6.6" height="6.6" rx=".6"/>'
@@ -177,6 +214,12 @@ ICONS = {
               '7.800 0 0 1 0 11"/>',
     "close": '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>',
     "down": '<path d="M5 9l7 7 7-7"/>',
+    "forward": '<path d="M9 5l7 7-7 7"/>',
+    "backward": '<path d="M15 5l-7 7 7 7"/>',
+    "few": '<rect x="5.5" y="5.5" width="13" height="13" rx=".6"/>',
+    "many": "".join('<rect x="%.1f" y="%.1f" width="5.6" height="5.6" '
+                    'rx=".6" fill="COLOR" stroke="none"/>' % (x, y)
+                    for x in (5, 13.4) for y in (5, 13.4)),
     "up": '<path d="M5 15.500l7-7 7 7"/>',
     "fullscreen": '<path d="M4.500 9V4.500H9M15 4.500h4.500V9M19.500 15v4.500'
                   'H15M9 19.500H4.500V15"/>',
@@ -259,6 +302,23 @@ def ms(duration):
         return "%d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60,
                                  seconds % 60)
     return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
+def wide(widget, text, size=14, bold=False):
+    """
+        How wide a line of text is, uncut
+        @param widget as Gtk.Widget
+        @param text as str
+        @param size as float (px)
+        @param bold as bool
+        @return int (px)
+    """
+    layout = widget.create_pango_layout(text)
+    font = widget.get_pango_context().get_font_description().copy()
+    font.set_absolute_size(size * Pango.SCALE)
+    font.set_weight(Pango.Weight.MEDIUM if bold else Pango.Weight.NORMAL)
+    layout.set_font_description(font)
+    return layout.get_pixel_size()[0]
 
 
 def write(widget, cr, text, x, y, width, size=14, color=TEXT, bold=False,
@@ -394,18 +454,21 @@ class IconButton(Gtk.Button):
         A button that is only an icon and tells its name when pointed at
     """
 
-    def __init__(self, name, tip, size=22, place=False):
+    def __init__(self, name, tip, size=22, place=False, chosen=False):
         """
             Init button
             @param name as str => in ICONS
             @param tip as str
             @param size as int
             @param place as bool => leads to a page
+            @param chosen as bool => when it is on it turns round: a dark
+                   icon on a light square
         """
         Gtk.Button.__init__(self)
         self.__name = name
         self.__size = size
         self.__on = False
+        self.__turns = place or chosen
         self.set_tooltip_text(tip)
         self.get_accessible().set_name(tip)
         self.set_relief(Gtk.ReliefStyle.NONE)
@@ -414,6 +477,8 @@ class IconButton(Gtk.Button):
         self.get_style_context().add_class("icon")
         if place:
             self.get_style_context().add_class("place")
+        if self.__turns:
+            self.get_style_context().add_class("turns")
         self.__image = Gtk.Image()
         self.__image.show()
         self.add(self.__image)
@@ -439,6 +504,9 @@ class IconButton(Gtk.Button):
             @param on as bool
         """
         self.__on = on
+        if self.__turns:
+            # Whoever hears the buttons hears which one is on
+            self.get_accessible().set_description("on" if on else "")
         if on:
             self.get_style_context().add_class("here")
         else:
@@ -460,6 +528,7 @@ class IconButton(Gtk.Button):
         bright = self.__on or self.get_state_flags() & (
             Gtk.StateFlags.PRELIGHT | Gtk.StateFlags.FOCUSED)
         self.__image.set_from_surface(
-            icon(self.__name, self.__size, "#ffffff" if bright else TEXT2,
+            icon(self.__name, self.__size, GROUND if self.__turns and
+                 self.__on else "#ffffff" if bright else TEXT2,
                  self.get_scale_factor(), self.get_window()))
 

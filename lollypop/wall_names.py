@@ -13,11 +13,13 @@
 import json
 from hashlib import md5
 from os import makedirs, path, replace, stat, unlink, utime
+from threading import Lock
 from time import time
 from urllib.parse import unquote
 
 from lollypop.define import LOLLYPOP_DATA_PATH
 from lollypop.logger import Logger
+from lollypop.wall_desk import which
 
 """
     What a song is really called, and its cover, where its file says something
@@ -29,10 +31,13 @@ NAMES = LOLLYPOP_DATA_PATH + "/names.json"
 PICTURES = LOLLYPOP_DATA_PATH + "/songs"
 CHANGES = LOLLYPOP_DATA_PATH + "/file-changes.jsonl"
 
+TAKEN_BACK = LOLLYPOP_DATA_PATH + "/songs-taken-back.json"
 CREDITS = LOLLYPOP_DATA_PATH + "/photographs.json"
 
 names = {}
 credits = {}
+# A hand and the exchange with the other devices may both note something
+noting = Lock()
 
 
 def load():
@@ -88,6 +93,23 @@ def put(values):
     return before
 
 
+def follow(old, new):
+    """
+        A song got another address: its right name and its chosen cover come
+        along
+        @param old as str => uri
+        @param new as str
+    """
+    if old in names:
+        put({new: names[old], old: None})
+    if path.exists(picture_path(old)) and not path.exists(picture_path(new)):
+        replace(picture_path(old), picture_path(new))
+    noted = taken_back().get(old)
+    if noted is not None:
+        note_back(new, noted)
+        note_back(old, None)
+
+
 def picture_path(uri):
     """
         Where the cover chosen for a song is kept
@@ -110,11 +132,44 @@ def picture_of(uris):
     return None
 
 
-def put_picture(uri, data):
+def taken_back():
+    """
+        The songs whose chosen covers were taken away again: when, and which
+        picture it was
+        @return {str: [int, str]} => uri: seconds, see which()
+    """
+    try:
+        with open(TAKEN_BACK) as f:
+            found = json.load(f)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_back(uri, when):
+    """
+        Note that a song's cover was taken away again, or isn't any more
+        @param uri as str
+        @param when as [int, str]/None => seconds, and which picture
+    """
+    with noting:
+        noted = taken_back()
+        if noted.get(uri) == when:
+            return
+        noted[uri] = when
+        with open(TAKEN_BACK + ".new", "w") as f:
+            json.dump({u: at for (u, at) in noted.items() if at}, f,
+                      ensure_ascii=False)
+        replace(TAKEN_BACK + ".new", TAKEN_BACK)
+
+
+def put_picture(uri, data, by_hand=True):
     """
         Keep a cover for a song
         @param uri as str
         @param data as bytes/None => None takes it away
+        @param by_hand as bool => it was decided here. What another device
+               decided is noted there
         @return bytes/None => the one before
     """
     where = picture_path(uri)
@@ -124,9 +179,13 @@ def put_picture(uri, data):
             before = f.read()
     if data is None:
         if before is not None:
+            # The other devices have to hear of it, or it would come back
+            if by_hand:
+                note_back(uri, [int(time()) + 1, which(before)])
             unlink(where)
         return before
     makedirs(PICTURES, exist_ok=True)
+    note_back(uri, None)
     with open(where + ".new", "wb") as f:
         f.write(data)
     replace(where + ".new", where)

@@ -11,7 +11,7 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import cairo
-from gi.repository import GLib, GObject, Gtk, Handy, Pango
+from gi.repository import Gdk, GLib, GObject, Gtk, Handy, Pango
 
 from os import path
 from threading import Thread
@@ -20,8 +20,18 @@ from urllib.parse import unquote
 from lollypop.define import App, ScanType
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
+from lollypop.wall_canvas import THIN
+from lollypop.wall_gallery import size_of
+from lollypop.wall_ground import GROUNDS, colors_of
+from lollypop.wall_letters import KINDS, Painter
+from lollypop.wall_order import AZ
 from lollypop.wall_theme import (
-    GROUND, NAME, REST, VERSION, IconButton, rgb)
+    NAME, REST, TEXT, VERSION, IconButton, icon, rgb, rounded)
+
+
+LETTER = 150      # px of a letter to choose from: as high as on the wall
+SQUARE = 100      # and of a square one, that five have room
+SWATCH = (128, 64)
 
 
 class SettingsPage(Gtk.ScrolledWindow):
@@ -35,23 +45,29 @@ class SettingsPage(Gtk.ScrolledWindow):
         "changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self, library, covers, link, together):
+    def __init__(self, library, covers, link, together, gallery):
         """
             Init page
             @param library as Library
             @param covers as Covers
             @param link as Link
             @param together as Together
+            @param gallery as Gallery
         """
         Gtk.ScrolledWindow.__init__(self)
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.__library = library
+        # For tests: the buttons of each choice, by its title
+        self.choices = {}
         self.__covers = covers
         self.__link = link
         self.__together = together
+        self.__gallery = gallery
         self.__tiles = []
+        # Of the cover that plays
+        self.color = None
         self.__box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
-        self.__box.set_margin_top(44)
+        self.__box.set_margin_top(76)
         self.__box.set_margin_bottom(80)
         self.__box.set_margin_start(28)
         self.__box.set_margin_end(28)
@@ -61,7 +77,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         clamp.add(self.__box)
         self.add(clamp)
         for make in (self.__make_music, self.__make_covers, self.__make_wall,
-                     self.__make_stage, self.__make_sound,
+                     self.__make_line, self.__make_stage, self.__make_sound,
                      self.__make_together, self.__make_phone,
                      self.__make_window, self.__make_about):
             make()
@@ -82,6 +98,10 @@ class SettingsPage(Gtk.ScrolledWindow):
 
         def count():
             SqlCursor.add(App().db)
+            try:
+                self.__paint_letters()
+            except Exception as e:
+                Logger.error("SettingsPage::refresh(): %s", e)
             try:
                 wanting = self.__library.wanting()
             except Exception as e:
@@ -166,7 +186,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             if done is not None:
                 done(widget.get_active())
         switch.connect("notify::active", on_change)
-        self.__row(rows, title, about, switch)
+        switch.about = self.__row(rows, title, about, switch)
         return switch
 
     def __choice(self, rows, title, about, names, at, done):
@@ -190,6 +210,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             button.connect("toggled", lambda b, n: b.get_active() and
                            done(n), i)
             box.add(button)
+        self.choices[title] = box.get_children()
         self.__row(rows, title, about, box)
 
     def __slider(self, rows, title, about, ends, value, say, done):
@@ -254,6 +275,32 @@ class SettingsPage(Gtk.ScrolledWindow):
             rows, "Fill in what is missing", "Counting\u2026",
             self.__button("Look them up", lambda: self.emit(
                 "changed", "missing"), True))
+        self.__portraits = self.__switch(
+            rows, "Pictures of the artists", " ", "artist-pictures").about
+
+        def counted(artists, missing):
+            self.__portraits.set_text(
+                "%d of %d artists have one. %s" % (
+                    artists - missing, artists, self.__gallery.said or
+                    "The others are looked for while Canzone is open: "
+                    "MusicBrainz is asked with a name and a song or two, the "
+                    "pictures come from Wikimedia Commons, %s at most." %
+                    size_of(missing)
+                    if missing else ""))
+
+        def update(*ignore):
+            if self.get_mapped():
+                self.__gallery.count(counted)
+        self.__gallery.connect("changed", update)
+        self.connect("map", update)
+
+        def switched(*ignore):
+            App().settings.set_value("artist-pictures-offered",
+                                     GLib.Variant("b", True))
+            self.__gallery.stop()
+            self.__gallery.start()
+            update()
+        App().settings.connect("changed::artist-pictures", switched)
         self.__switch(rows, "Write them into the music files too",
                       "Then the phone and other players show them as well. "
                       "Off, they are only kept here and no file changes.",
@@ -274,6 +321,68 @@ class SettingsPage(Gtk.ScrolledWindow):
         self.__covers.connect("loaded", lambda *x: self.__example
                               .queue_draw() if self.get_mapped() else None)
         rows.add(self.__example)
+        self.__row(rows, "The letters between the covers", "Where the covers "
+                   "hang by name, and the months where they hang by date. "
+                   "Each is made of the records behind it.")
+        box = Gtk.FlowBox(column_spacing=6, row_spacing=6,
+                          min_children_per_line=3, max_children_per_line=5,
+                          selection_mode=Gtk.SelectionMode.NONE,
+                          halign=Gtk.Align.START)
+        first = None
+        self.__letters = {}
+        self.__painter = Painter(self.__covers)
+        chosen = App().settings.get_value("wall-letters").get_string()
+        for (kind, name) in KINDS:
+            button = Gtk.RadioButton.new_from_widget(first)
+            button.set_mode(False)
+            first = first or button
+            button.set_active(kind == chosen)
+            button.get_style_context().add_class("letter")
+            button.get_accessible().set_name("%s letters" % name)
+            part = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
+            picture = Gtk.Image()
+            part.add(picture)
+            part.add(Gtk.Label(label=name))
+            button.add(part)
+            button.connect("toggled", lambda b, k: b.get_active() and
+                           App().settings.set_value(
+                               "wall-letters", GLib.Variant("s", k)), kind)
+            box.add(button)
+            button.get_parent().set_can_focus(False)
+            self.__letters[kind] = picture
+        self.__size_letters()
+        rows.add(box)
+        self.__choice(rows, "How wide they are", "A thin strip before its "
+                      "covers, or a square as large as they are. On shelves "
+                      "they are always thin.", ["Thin", "Square"],
+                      int(self.__are_square), self.__on_square)
+        self.__row(rows, "Behind the covers", "A colour over the whole "
+                   "window, or the light of the cover that plays.")
+        # As many beside each other as there is room for
+        grid = Gtk.FlowBox(column_spacing=10, row_spacing=10, homogeneous=True,
+                           min_children_per_line=2, max_children_per_line=4,
+                           selection_mode=Gtk.SelectionMode.NONE,
+                           halign=Gtk.Align.START)
+        first = None
+        chosen = App().settings.get_value("wall-ground").get_string()
+        for (name, says, colors) in GROUNDS:
+            button = Gtk.RadioButton.new_from_widget(first)
+            button.set_mode(False)
+            first = first or button
+            button.set_active(name == chosen)
+            button.get_style_context().add_class("letter")
+            button.get_accessible().set_name("Behind the covers: %s" % says)
+            part = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
+            swatch = Gtk.DrawingArea()
+            swatch.set_size_request(*SWATCH)
+            swatch.connect("draw", self.__on_draw_swatch, name)
+            part.add(swatch)
+            part.add(Gtk.Label(label=says))
+            button.add(part)
+            button.connect("toggled", self.__on_ground, name)
+            grid.add(button)
+            button.get_parent().set_can_focus(False)
+        rows.add(grid)
 
     def __make_stage(self):
         rows = self.__section("Only the artwork", "The arrow in the middle "
@@ -374,11 +483,26 @@ class SettingsPage(Gtk.ScrolledWindow):
             rows, "Whenever it is plugged in", "By itself, after the first "
             "time.", "phone-sync")
 
+    def __make_line(self):
+        rows = self.__section("The line", "What played, what plays and what "
+                              "comes, every song as wide as it is long.")
+        self.__choice(rows, "Which one moves", "Songs move: the white mark "
+                      "stays in the middle with play and pause on it, and the "
+                      "songs go by under it. Pull them to choose the moment. "
+                      "The buttons at the top go away; a right click on a "
+                      "song has the rest.",
+                      ["Mark moves", "Songs move"],
+                      1 if App().settings.get_value("line-centred")
+                      .get_boolean() else 0,
+                      lambda n: App().settings.set_boolean("line-centred",
+                                                           n == 1))
+
     def __make_window(self):
         rows = self.__section("The window", "")
         self.__switch(rows, "Show each new song in a corner of the screen",
-                      "For a few seconds, while you work in another window. "
-                      "Nothing of it stays in your notifications.",
+                      "For a few seconds, while you work in another window, "
+                      "with buttons to go back, stop and go on. Nothing of "
+                      "it stays in your notifications.",
                       "song-strip")
         self.__switch(rows, "Go on playing when I close it",
                       "The desktop widget and the keyboard still work it.",
@@ -511,6 +635,102 @@ class SettingsPage(Gtk.ScrolledWindow):
             "for a better one.")
         return False
 
+    def __on_ground(self, button, name):
+        if button.get_active():
+            App().settings.set_value("wall-ground", GLib.Variant("s", name))
+            self.emit("changed", "ground")
+
+    def __on_draw_swatch(self, widget, cr, name):
+        """
+            Show a ground small
+            @param widget as Gtk.DrawingArea
+            @param cr as cairo.Context
+            @param name as str => see GROUNDS
+        """
+        (w, h) = (widget.get_allocated_width(), widget.get_allocated_height())
+        colors = colors_of(name, self.color)
+        rounded(cr, 0.5, 0.5, w - 1, h - 1, 7)
+        cr.clip_preserve()
+        if len(colors) == 1:
+            cr.set_source_rgb(*(v / 255 for v in colors[0]))
+        else:
+            slope = cairo.LinearGradient(0, 0, w, h)
+            for (i, color) in enumerate(colors):
+                slope.add_color_stop_rgb(i / (len(colors) - 1),
+                                         *(v / 255 for v in color))
+            cr.set_source(slope)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.22)
+        cr.set_line_width(2)
+        cr.stroke()
+        if name == "cover":
+            cr.set_source_surface(icon("albums", 26, TEXT,
+                                       self.get_scale_factor(),
+                                       self.get_window()),
+                                  (w - 26) / 2, (h - 26) / 2)
+            cr.paint()
+
+    @property
+    def __are_square(self):
+        return App().settings.get_value("wall-letters-square").get_boolean()
+
+    def __size_letters(self):
+        """
+            As much room as the letters to choose from need
+        """
+        (wide, high) = (SQUARE, SQUARE) if self.__are_square else (
+            round(LETTER * THIN), LETTER)
+        for picture in self.__letters.values():
+            picture.clear()
+            picture.set_size_request(wide, high)
+
+    def __on_square(self, i):
+        """
+            Thin letters, or square ones
+            @param i as int
+        """
+        App().settings.set_value("wall-letters-square",
+                                 GLib.Variant("b", i == 1))
+        self.__size_letters()
+        Thread(target=self.__paint_again, daemon=True).start()
+
+    def __paint_again(self):
+        SqlCursor.add(App().db)
+        try:
+            self.__paint_letters()
+        except Exception as e:
+            Logger.error("SettingsPage::__paint_again(): %s", e)
+        finally:
+            SqlCursor.remove(App().db)
+
+    def __paint_letters(self):
+        """
+            The letters to choose from, painted with one's own records: the
+            one most of them stand behind. Not in the window's own thread
+        """
+        marks = [t for t in self.__library.page("recent", AZ, True)
+                 if t.kind == "mark" and "A" <= t.name <= "Z"]
+        if not marks:
+            return
+        mark = max(marks, key=lambda t: t.count)
+        scale = self.get_scale_factor()
+        square = self.__are_square
+
+        def show(kind, pixbuf):
+            # Meanwhile the others may have been asked for
+            if square == self.__are_square:
+                self.__letters[kind].set_from_surface(
+                    Gdk.cairo_surface_create_from_pixbuf(
+                        pixbuf, scale, self.get_window()))
+        for (kind, name) in KINDS:
+            if square:
+                image = self.__painter.pixbuf(mark, SQUARE * scale, kind)
+            else:
+                image = self.__painter.pixbuf(
+                    mark, LETTER * scale, kind, THIN).new_subpixbuf(
+                    0, 0, round(LETTER * THIN * scale), LETTER * scale)
+            GLib.idle_add(show, kind, image)
+
     def __on_pitch(self, value):
         App().settings.set_value("cover-pitch", GLib.Variant("i",
                                                              int(value)))
@@ -527,6 +747,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         (wide, high) = (widget.get_allocated_width(),
                         widget.get_allocated_height())
         size = pitch * REST
+        cr.push_group()
         (x, i) = (0, 0)
         while x < wide and i < len(self.__tiles):
             cover = self.__covers.get(self.__tiles[i].key)
@@ -549,13 +770,16 @@ class SettingsPage(Gtk.ScrolledWindow):
                 cr.restore()
             x += pitch
         # It goes on behind the page
+        cr.set_operator(cairo.OPERATOR_DEST_OUT)
         for (start, end) in (((wide - 90, 0), (wide, 0)),
                              ((0, high - 60), (0, high))):
             shade = cairo.LinearGradient(*start, *end)
-            shade.add_color_stop_rgba(0, *rgb(GROUND), 0)
-            shade.add_color_stop_rgba(1, *rgb(GROUND), 1)
+            shade.add_color_stop_rgba(0, 0, 0, 0, 0)
+            shade.add_color_stop_rgba(1, 0, 0, 0, 1)
             cr.set_source(shade)
             cr.paint()
+        cr.pop_group_to_source()
+        cr.paint()
 
     def __on_sync(self):
         if self.__link.changes is not None:

@@ -129,8 +129,8 @@ FUNCTIONS = {
 
 VERTEX = """
 layout(location=0) in vec2 corner;
-layout(location=1) in vec4 place;    // on the wall: number, size; sphere: lon, lat
-layout(location=2) in vec4 cells;    // in the picture: before, after
+layout(location=1) in vec4 place;    // sideways: number, on the wall: number + 1, each below 0 if unseen there; sphere: lon, lat
+layout(location=2) in vec4 cells;    // in the picture: before, after; a letter: how narrow, below 0
 layout(location=3) in vec4 before;   // the picture's colour there, and size
 layout(location=4) in vec4 after;
 layout(location=5) in vec4 looks;    // picture, fine picture, how fine, grown
@@ -151,6 +151,7 @@ uniform vec4 uSwap;                  // how far from the old picture to the new,
 out vec2 uv;
 out vec3 vTarget;
 flat out vec4 vLooks;
+flat out float vWide;                // how much of its picture belongs to it: all, or a letter's strip at the left
 out vec4 vState;                     // tint, shade, plays, loaded
 
 float ease(float t) { return t < .5 ? 4. * t * t * t : 1. - pow(2. - 2. * t, 3.) / 2.; }
@@ -164,12 +165,14 @@ void flatly(vec2 p, float half_, float focal, out vec3 c, out vec3 u, out vec3 v
 
 void pose(int shape, out vec3 c, out vec3 u, out vec3 v, out vec3 looks_) {
     float i = place.x, grow = looks.w;
-    looks_ = vec3(place.y, 0., 1.);  // size, tint, shade
+    looks_ = vec3((shape == 0 ? place.y : place.x + .5) > 0. ? 1. : 0., 0., 1.);  // size, tint, shade
     if (shape == 0) {
+        i = abs(place.y) - 1.;
         float row = floor(i / uWall.x + .0001);
         vec2 p = vec2(i - row * uWall.x + .5, row + .5) * uWall.y + vec2(uWall.w, -uWall.z);
         flatly(p, uWall.y * .5 * uSize.z * (1. + grow * uSize.w), uFocal.x, c, u, v);
     } else if (shape == 1) {
+        i = i < 0. ? -i - 1. : i;
         float ca = floor(i / uSide.x + .0001), cb = floor(i / uSideTo.x + .0001);
         vec2 a = vec2(ca + .5, i - ca * uSide.x + .5) * uSide.y + vec2(-uSide.z, uSide.w);
         vec2 b = vec2(cb + .5, i - cb * uSideTo.x + .5) * uSideTo.y + vec2(-uSideTo.z, uSideTo.w);
@@ -190,6 +193,11 @@ void pose(int shape, out vec3 c, out vec3 u, out vec3 v, out vec3 looks_) {
         float most = max(1. + uSize.w, (uSwap.z > 0. ? uSwap.z : 150.) / uPicture.x);
         flatly(p, uPicture.x * .5 * mix(1., uSize.z, uSwap.y) * mix(1., most, grow), uFocal.w, c, u, v);
         looks_ = vec3(mix(before.a, after.a, t), uPicture.w * (1. - grow), 1.);
+    }
+    if (cells.x < 0.) {
+        // A letter is a narrow strip at the right of its place, where its covers follow
+        c += u * (1. + cells.x);
+        u *= -cells.x;
     }
 }
 
@@ -218,6 +226,7 @@ void main() {
         vec4(at.x * focal * uSize.y / uSize.x, at.y * focal, 0., -at.z);
     vTarget = mix(before.rgb, after.rgb, step(.5, uSwap.x));
     vLooks = looks;
+    vWide = cells.x < 0. ? -cells.x : 1.;
     vState = vec4(l.y, l.z, state.y * uTurn.z, state.z * near);
 }
 """
@@ -228,6 +237,7 @@ uniform sampler2DArray uFine;
 in vec2 uv;
 in vec3 vTarget;
 flat in vec4 vLooks;
+flat in float vWide;
 in vec4 vState;
 out vec4 color;
 
@@ -235,7 +245,7 @@ void main() {
     vec2 px = max(fwidth(uv), vec2(1e-5));
     vec2 out_ = (abs(uv - .5) - .5) / px;          // px beyond the edge
     float cover = clamp(.5 - out_.x, 0., 1.) * clamp(.5 - out_.y, 0., 1.);
-    vec2 at = clamp(uv, vec2(0.), vec2(1.));
+    vec2 at = clamp(uv, vec2(0.), vec2(1.)) * vec2(vWide, 1.);
     vec3 c = texture(uSmall, vec3(at, vLooks.x)).rgb;
     vec3 fine = texture(uFine, vec3(at, max(vLooks.y, 0.))).rgb;
     vec3 mean = textureLod(uSmall, vec3(.5, .5, vLooks.x), 12.).rgb;
@@ -521,7 +531,8 @@ class Scene:
         """
         gl = self.gl
         gl.Viewport(0, 0, w, h)
-        gl.ClearColor(0.051, 0.055, 0.063, 1)
+        # The window's own ground shows through
+        gl.ClearColor(0, 0, 0, 0)
         gl.Clear(COLOR_BUFFER_BIT)
         if not self.__count:
             return

@@ -25,6 +25,7 @@ from lollypop.objects_album import Album
 from lollypop.objects_track import Track
 from lollypop.search_index import SearchIndex, plain
 from lollypop.wall_names import names as right_names
+from lollypop import wall_order
 from lollypop.sqlcursor import SqlCursor
 
 LIBRARY = StorageType.COLLECTION | StorageType.SAVED
@@ -51,13 +52,14 @@ class Tile:
     __slots__ = ("kind", "album_id", "track_id", "name", "artists", "year",
                  "count", "starred", "only", "rows", "span", "box", "start",
                  "since", "row", "grow", "grow_from", "grow_to",
-                 "grow_since")
+                 "grow_since", "value", "behind", "shelf")
 
     def __init__(self, kind, album_id=0, track_id=0, name="", artists="",
                  year=None, count=1, starred=False, only=None):
         """
             Init tile
-            @param kind as str => "album", "song", "artist", "head", "list"
+            @param kind as str => "album", "song", "artist", "head", "list",
+                   "mark" (a letter or a month between the covers)
             @param album_id as int
             @param track_id as int => a "song", or the one song of an album
             @param name as str
@@ -83,6 +85,12 @@ class Tile:
         self.row = None
         self.grow = self.grow_from = self.grow_to = 0
         self.grow_since = 0
+        # When it came, or how often it was played: what its page goes by
+        self.value = 0
+        # A mark: the covers behind it, as many as its picture needs
+        self.behind = ()
+        # The mark on whose shelf it stands
+        self.shelf = None
 
     @property
     def key(self):
@@ -94,6 +102,8 @@ class Tile:
             return "t%s" % self.track_id
         elif self.kind in ("artist", "head"):
             return "p%s" % self.name
+        elif self.kind == "mark":
+            return "m%s" % self.name
         return "a%s" % self.album_id
 
     @property
@@ -190,6 +200,49 @@ class Library:
         self.__share_stars()
         App().scanner.connect("scan-finished", self.__on_library_changed)
 
+    def page(self, name, order=None, marks=False):
+        """
+            A page in an order of somebody's choice. The first one holds
+            everything there is
+            @param name as str => "recent", "favourites", "popular",
+                   "albums", "artists"
+            @param order as str/None => None: the page's own
+            @param marks as bool => a tile before each letter, month or heap
+            @return [Tile]
+        """
+        own = wall_order.ORDERS[name][0]
+        order = order or own
+        if name == "recent":
+            tiles = self.recent(None)
+        else:
+            tiles = getattr(self, name)()
+        dates = {}
+        if name == "albums" and order in (wall_order.NEWEST,
+                                          wall_order.OLDEST):
+            dates = {t.key: t.value for t in self.recent(None)}
+
+        def date_of(tile):
+            if name == "favourites":
+                return max(self.__stars.get(k, 0)
+                           for k in self.__star_keys(tile))
+            return dates.get(tile.key, tile.value) or 0
+
+        def much_of(tile):
+            return tile.count if tile.kind == "artist" else tile.value or 0
+        if (own, order) == (wall_order.NEWEST, wall_order.OLDEST):
+            tiles = tiles[::-1]
+        elif order != own or order == wall_order.AZ:
+            tiles = wall_order.arrange(tiles, order, date_of)
+        if not marks:
+            return tiles
+
+        def make(says, behind):
+            mark = Tile("mark", name=says, count=len(behind))
+            mark.behind = [t.key for t in behind[:wall_order.BEHIND]]
+            return mark
+        return wall_order.marked(tiles, lambda t: wall_order.head_of(
+            t, order, date_of, much_of), make)
+
     def recent(self, limit=400):
         """
             What came in last
@@ -235,6 +288,25 @@ class Library:
                 [LIBRARY] + values)
             return [Tile("artist", name=name, count=n)
                     for (name, n) in result]
+
+    def artists_and_songs(self):
+        """
+            Every artist, those with the most songs first, and a few of
+            their songs, by which an encyclopaedia knows who is meant
+            @return [(str, [str])]
+        """
+        with SqlCursor(App().db) as sql:
+            result = sql.execute(
+                "SELECT artists.name, group_concat(tracks.name, char(10)),\
+                        count(DISTINCT tracks.rowid) AS n\
+                 FROM artists, track_artists, tracks\
+                 WHERE track_artists.artist_id=artists.rowid\
+                 AND track_artists.track_id=tracks.rowid\
+                 AND artists.name NOT IN " + NOBODY + "\
+                 AND tracks.storage_type & ?\
+                 GROUP BY artists.rowid ORDER BY n DESC", (LIBRARY,))
+            return [(name, titles.split("\n")[:6])
+                    for (name, titles, n) in result]
 
     def songs(self):
         """
@@ -661,15 +733,19 @@ class Library:
             @return [Tile]
         """
         (outside, values) = self.__outside()
-        condition = " AND albums." + wanted if wanted else ""
+        condition = " HAVING sum(tracks.%s)>0" % order if wanted else ""
         songs = " AND tracks." + wanted if wanted else ""
         with SqlCursor(App().db) as sql:
+            # How often a record was played: all its songs' plays, as on the
+            # phone. Lollypop's own number for albums is a weight
+            what = "albums.mtime" if order == "mtime" else\
+                "sum(tracks.popularity)"
             found = [(value, "a", rowid, uri)
                      for (value, rowid, uri) in sql.execute(
-                "SELECT albums.%s, albums.rowid, min(tracks.uri)\
+                "SELECT %s, albums.rowid, min(tracks.uri)\
                  FROM albums, tracks WHERE tracks.album_id=albums.rowid\
-                 AND albums.name!='Unknown' AND albums.storage_type & ?%s%s\
-                 GROUP BY albums.rowid" % (order, condition, outside),
+                 AND albums.name!='Unknown' AND albums.storage_type & ?%s\
+                 GROUP BY albums.rowid%s" % (what, outside, condition),
                 [LIBRARY] + values)]
             found += [(value, "t", rowid, uri)
                       for (value, rowid, uri) in sql.execute(
@@ -694,6 +770,9 @@ class Library:
                 row = rows[i]
                 tiles.append(Tile("song", row.album_id, i, row.name,
                                   row.artists, None, 1, row.starred))
+            else:
+                continue
+            tiles[-1].value = value or 0
         return tiles
 
     def __true_dates(self, found):

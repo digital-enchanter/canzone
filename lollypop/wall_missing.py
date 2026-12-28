@@ -385,7 +385,7 @@ class MissingPage(Gtk.ScrolledWindow):
         box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
         box.set_margin_start(28)
         box.set_margin_end(28)
-        box.set_margin_top(26)
+        box.set_margin_top(10)
         box.set_margin_bottom(40)
         top = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 12)
         words = Gtk.Box.new(Gtk.Orientation.VERTICAL, 5)

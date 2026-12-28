@@ -15,19 +15,22 @@ from gi.repository import (Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango,
                            PangoCairo)
 
 from collections import OrderedDict, deque
-from math import cos, exp, log, pi, radians, sin, sqrt, tan
+from math import cos, degrees, exp, log, pi, radians, sin, sqrt, tan
 from threading import Condition, Thread
 from time import sleep
 
 from lollypop.define import App
 from lollypop.logger import Logger
+from lollypop.wall_canvas import THIN
 from lollypop.wall_gl import Gl, Headless, Scene, levels_of
+from lollypop.wall_letters import Painter
+from lollypop.wall_order import SAYS, WAYS, signs_of
 from lollypop.wall_shapes import (
-    LOOSE, NAMES, PICTURE, SIDE, SPHERE, WALL, Sphere, Stones, at_side,
-    cells_for, columns_of, compose, looked_at, seen_at, turned)
+    LOOSE, NAMES, PICTURE, SIDE, SPHERE, WALL, Sphere, Stones, around,
+    at_side, cells_for, columns_of, compose, looked_at, reach, seen_at, turned)
 from lollypop.wall_theme import (
-    GROW_MS, GROWN, REST, TEXT, TEXT2, IconButton, ease, now, rgb, rounded,
-    wheel)
+    GROW_MS, GROWN, REST, TEXT, TEXT2, IconButton, ease, icon, now, rgb,
+    rounded, wheel)
 
 """
     The covers in other shapes than the wall: sideways, all around on the
@@ -44,6 +47,7 @@ CLICK = 6             # px a press may move and still be a click
 FOCAL = 1 / tan(radians(50) / 2)
 GROWS = GROWN / REST - 1
 (NEAR, FAR) = (26, 96)          # degrees seen in the sphere, up and down
+HIGH = 104            # px of the slider in the tool
 
 
 class OnChip(Gtk.GLArea):
@@ -64,6 +68,7 @@ class OnChip(Gtk.GLArea):
         self.set_required_version(3, 3)
         self.set_auto_render(False)
         self.set_has_depth_buffer(False)
+        self.set_has_alpha(True)
         self.connect("realize", self.__on_realize)
         self.connect("render", self.__on_render)
 
@@ -140,7 +145,7 @@ class ReadBack(Gtk.DrawingArea):
         self.__sheet.begin(w, h)
         self.__draw(w, h)
         surface = cairo.ImageSurface.create_for_data(
-            self.__sheet.read(), cairo.FORMAT_RGB24, w, h, w * 4)
+            self.__sheet.read(), cairo.FORMAT_ARGB32, w, h, w * 4)
         cr.scale(1 / scale, -1 / scale)
         cr.set_source_surface(surface, 0, -h)
         cr.paint()
@@ -164,6 +169,9 @@ class Loader:
         self.__small = deque()
         self.__fine = []
         self.__told = False
+        self.__painter = Painter(covers)
+        self.letters = "divider"
+        self.thin = THIN
         self.ready = deque()
         for i in range(3):
             Thread(target=self.__work, name="space-%d" % i,
@@ -200,7 +208,10 @@ class Loader:
             levels = tiny = None
             try:
                 side = 320 if is_fine else 64
-                pixbuf = self.__covers.load(
+                pixbuf = self.__painter.pixbuf(
+                    tile, 320 if is_fine else 160, self.letters,
+                    self.thin) if\
+                    tile.kind == "mark" else self.__covers.load(
                     key, 320 if is_fine else self.__covers.size) or\
                     named(tile.name, tile.artists)
                 levels = pyramid(pixbuf, side)
@@ -215,6 +226,7 @@ class Loader:
                 GLib.idle_add(self.__done, priority=GLib.PRIORITY_HIGH_IDLE)
 
 
+
 class Space(Gtk.Overlay):
     """
         The covers of a page, in another shape than the wall
@@ -226,6 +238,9 @@ class Space(Gtk.Overlay):
         "artist": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "menu": (GObject.SignalFlags.RUN_FIRST, None,
                  (GObject.TYPE_PYOBJECT, GObject.TYPE_PYOBJECT)),
+        # A letter or a month was pressed
+        "mark": (GObject.SignalFlags.RUN_FIRST, None,
+                 (GObject.TYPE_PYOBJECT,)),
         # Another shape, or another size
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
@@ -240,6 +255,11 @@ class Space(Gtk.Overlay):
         self.set_no_show_all(True)
         self.__covers = covers
         self.__canvas = canvas
+        # The letters or months of a wall that has no tiles for them, each
+        # with the cover it would stand before; and how many covers are
+        # enough here
+        self.signs = []
+        self.enough = 4000
         self.__screen = None
         self.__scene = None
         self.__loader = None
@@ -259,8 +279,14 @@ class Space(Gtk.Overlay):
         self.__waits_since = 0
         self.__tiles = []
         self.__keys = []
+        # Of these tiles: which of the wall's they are, how many of them hang
+        # on the wall at all, and what the sphere's signs stand for
+        self.__chosen = []
+        self.__real = 0
+        self.__signs = []
+        self.__hangs = None
         self.__usable = False
-        self.__sphere = Sphere(0)
+        (self.__sphere, self.__sphere_for) = (Sphere(0), 0)
         self.__stones = None
         self.__shown = []
         self.__tiny = {}
@@ -287,7 +313,9 @@ class Space(Gtk.Overlay):
         (self.__yaw, self.__pitch) = (0, 0)
         self.__turn_speed = (0, 0)
         self.__turn_to = None
-        self.__view = self.__view_to = 52
+        self.__view = self.__view_to = self.__wished = 52
+        # How far up and down there are covers in the sphere
+        self.__reach = pi / 2
         self.__lean = [0, 0]
         # The big picture
         self.__picture = {}
@@ -303,6 +331,8 @@ class Space(Gtk.Overlay):
         self.__pointer = None
         self.__hover = None
         self.__grows = {}
+        # Somebody moved around in here: the wall follows when it comes back
+        self.__strayed = False
         self.__press = None
         self.__trail = []
         self.__touched = 0
@@ -379,6 +409,11 @@ class Space(Gtk.Overlay):
             "gtk-enable-animations")
         self.__waits_since = now() - (10000 if at_once else 0)
         self.__at_once = at_once
+        if not self.__tiles:
+            # Nothing hangs here: nothing can fly
+            (self.__waits, self.__from, self.__to) = (None, shape, shape)
+            self.emit("changed")
+            return True
         if shape == PICTURE:
             self.__compose()
         elif shape == SPHERE and self.__to != SPHERE:
@@ -390,6 +425,18 @@ class Space(Gtk.Overlay):
             self.__side = self.__side_for(self.__playing or 0)
         elif shape == WALL:
             self.__canvas.close_opened()
+            if self.__strayed and self.__stones is not None:
+                # The wall comes along to where somebody looked
+                self.__canvas.stand_at(self.__tiles[self.__middle])
+            if self.__stones is not None and self.__screen is not None:
+                # It may hang otherwise than when they left it
+                self.__put_on_wall(self.__stones)
+                self.__screen.current()
+                self.__scene.set_stones(self.__stones.fixed,
+                                        self.__stones.loose)
+        self.__strayed = False
+        if shape in (SIDE, SPHERE):
+            self.__want_small(shape)
         self.__start()
         self.emit("changed")
         return True
@@ -403,7 +450,7 @@ class Space(Gtk.Overlay):
         if self.__to == SIDE:
             return (self.__rows_to - 2) / max(1, self.__most_rows - 2)
         elif self.__to == SPHERE:
-            return (self.__view_to - NEAR) / (FAR - NEAR)
+            return (self.__view_to - NEAR) / (self.__far - NEAR)
         elif self.__to == PICTURE:
             return 1 - log(self.__zoom_to) / log(self.__most_zoom)
         return 0
@@ -418,7 +465,7 @@ class Space(Gtk.Overlay):
         if self.__to == SIDE:
             self.__set_rows(round(2 + value * (self.__most_rows - 2)))
         elif self.__to == SPHERE:
-            self.__view_to = NEAR + value * (FAR - NEAR)
+            self.__see(NEAR + value * (self.__far - NEAR))
         elif self.__to == PICTURE:
             self.__zoom_to = self.__most_zoom ** (1 - value)
             self.__anchor = None
@@ -461,6 +508,26 @@ class Space(Gtk.Overlay):
                 self.__side_to = self.__side_for(found)
         self.__start()
 
+    def go_to(self, name):
+        """
+            Turn to a letter or a month
+            @param name as str => what its tile says
+        """
+        if not self.__active:
+            return
+        for (at, start, until) in self.__signs:
+            if self.__tiles[at].name == name:
+                self.__touched = now()
+                self.__strayed = True
+                self.__side_speed = 0
+                self.__turn_speed = (0, 0)
+                if self.__to == SPHERE:
+                    self.__turn_to = self.__place_of(at)
+                elif self.__to == SIDE:
+                    self.__side_to = self.__side_for(
+                        at if at < self.__real else start)
+                self.__start()
+
     def move_by(self, x, y):
         """
             Look further, by the keys
@@ -468,14 +535,14 @@ class Space(Gtk.Overlay):
             @param y as float
         """
         self.__touched = now()
+        self.__strayed = True
         (w, h) = (self.__wide, self.__high)
         if self.__to == SIDE:
             at = self.__side if self.__side_to is None else self.__side_to
             self.__side_to = self.__in_side(at + (x + y) * w)
         elif self.__to == SPHERE:
             (yaw, pitch) = self.__turn_to or (self.__yaw, self.__pitch)
-            self.__turn_to = (yaw + x * 1.2, max(-1.45, min(
-                1.45, pitch - y * 0.9)))
+            self.__turn_to = (yaw + x * 1.2, self.__tilt(pitch - y * 0.9))
         elif self.__to == PICTURE:
             self.__pan[0] += x * w / 3
             self.__pan[1] += y * h / 3
@@ -495,6 +562,7 @@ class Space(Gtk.Overlay):
             return
         control = event.state & Gdk.ModifierType.CONTROL_MASK
         self.__touched = now()
+        self.__strayed = True
         if self.__to == SIDE and control:
             self.__steps += dy / (6 if fingers else 1)
             if abs(self.__steps) >= 0.95:
@@ -515,8 +583,7 @@ class Space(Gtk.Overlay):
             much = 160 / self.__high / self.__focal()
             self.__turn(dx * much / max(0.35, cos(self.__pitch)), -dy * much)
         elif self.__to == SPHERE:
-            self.__view_to = max(NEAR, min(FAR, self.__view_to + dy * (
-                1.2 if fingers else 5)))
+            self.__see(self.__view_to + dy * (1.2 if fingers else 5))
             self.__turn(dx * 0.1, 0)
             self.emit("changed")
         elif self.__to == PICTURE:
@@ -608,8 +675,8 @@ class Space(Gtk.Overlay):
         """
             The wall got other covers
         """
-        tiles = self.__canvas.tiles
-        self.__usable = bool(tiles) and not self.__canvas.heads
+        self.__usable = not self.__canvas.heads and any(
+            t.kind != "mark" for t in self.__canvas.tiles)
         shape = self.__waits if self.__waits is not None else self.__to
         if shape == WALL or not self.__usable:
             if self.__active:
@@ -618,15 +685,14 @@ class Space(Gtk.Overlay):
                 self.__leave(False)
             self.emit("changed")
             return
-        if self.__active and self.__keys == [
-                t.key for t in tiles[:self.__scene.most]]:
+        (was, real) = (self.__keys, self.__real)
+        if self.__active and self.__choose() == (was, real):
             # The same covers, read again: they stay where they hang
-            self.__tiles = tiles[:self.__scene.most]
             self.__playing = None
             self.set_playing(*self.__track, self.__is_playing)
             self.emit("changed")
             return
-        self.__hang()
+        self.__hang(was)
         self.__waits = None
         self.__from = self.__to = shape
         self.__appear()
@@ -636,9 +702,72 @@ class Space(Gtk.Overlay):
         self.__feel()
         self.__start()
 
-    def __hang(self):
+    def __choose(self):
+        """
+            Which of the wall's covers come here, and the signs among them
+            @return ([str], int) => who they are, how many hang on the wall
+        """
+        tiles = self.__canvas.tiles
+        self.__loader.letters = self.__canvas.letters
+        self.__loader.thin = 1 if self.__canvas.square else THIN
+        (self.__chosen, self.__signs) = signs_of(
+            tiles, [at for (mark, at) in self.signs],
+            min(self.enough, self.__scene.most))
+        self.__real = len(self.__chosen)
+        self.__tiles = [tiles[i] for i in self.__chosen]
+        if self.__signs and self.__signs[0][0] >= self.__real:
+            self.__tiles += [mark for (mark, at) in
+                             self.signs[:len(self.__signs)]]
+        self.__keys = [self.__key(t) for t in self.__tiles]
+        return (self.__keys, self.__real)
+
+    def __key(self, tile):
+        """
+            Whose picture it is; a letter's changes with what stands behind it
+            @param tile as Tile
+            @return str
+        """
+        return tile.key if tile.kind != "mark" else "%s %d %s %s %s" % (
+            tile.key, tile.count, self.__canvas.letters,
+            self.__canvas.square, tile.behind[:1])
+
+    def __put_on_wall(self, stones):
+        """
+            Tell the stones where on the wall their covers hang
+            @param stones as Stones
+        """
+        numbers = self.__canvas.numbers
+        numbers = [numbers[i] for i in self.__chosen if i < len(numbers)]
+        if len(numbers) < self.__real:
+            return
+        unseen = set(range(self.__real, len(self.__tiles)))
+        if self.__canvas.square and self.__canvas.is_shelved:
+            # Thin on the shelf, square here: they grow out of their places
+            unseen |= {i for (i, t) in enumerate(self.__tiles)
+                       if t.kind == "mark"}
+        numbers += [numbers[start] for (at, start, until) in self.__signs
+                    if at >= self.__real]
+        stones.hang(numbers, unseen)
+
+    def __make_stones(self, sphere, before, after):
+        """
+            The stones for the covers chosen
+            @param sphere as Sphere
+            @param before as dict => see Stones
+            @param after as dict
+            @return Stones
+        """
+        return Stones(len(self.__tiles), sphere, before, after, self.__hangs,
+                      [start for (at, start, until) in self.__signs
+                       if at >= self.__real],
+                      {i for (i, t) in enumerate(self.__tiles)
+                       if t.kind == "mark" and not self.__canvas.square},
+                      THIN)
+
+    def __hang(self, was=[]):
         """
             Take the wall's covers over
+            @param was as [str] => who hung here before
         """
         if not self.__make_screen():
             return
@@ -647,18 +776,20 @@ class Space(Gtk.Overlay):
         box = self.__canvas.get_allocation()
         if box.width > 50:
             (self.__wide, self.__high) = (box.width, box.height)
-        same = self.__tiles
-        self.__tiles = self.__canvas.tiles[:self.__scene.most]
+        (keys, real) = self.__choose()
         count = len(self.__tiles)
-        keys = [t.key for t in self.__tiles]
         # New songs came in: one keeps looking where one looked
-        stays = keys[-30:] == self.__keys[-30:]
-        self.__keys = keys
+        stays = keys[-30:] == was[-30:]
         self.__rows = self.__rows_to = min(self.__most_rows, max(2, (
             self.__rows_to or round(self.__high / 200))))
         self.__rows_since = 0
-        if len(same) != count:
-            self.__sphere = Sphere(count)
+        if self.__sphere_for != count:
+            (self.__sphere, self.__sphere_for) = (Sphere(count), count)
+        self.__hangs = around(self.__signs, self.__sphere) if\
+            self.__signs else None
+        self.__reach = reach(self.__hangs, self.__sphere)
+        self.__view = self.__view_to = min(self.__wished, self.__far)
+        self.__pitch = self.__tilt(self.__pitch)
         self.__shown = [0.0] * count
         self.__fine = [0.0] * count
         self.__tiny = {}
@@ -676,21 +807,17 @@ class Space(Gtk.Overlay):
         self.__side_to = None
         self.__screen.current()
         self.__scene.set_layers(count)
-        self.__lay_stones(Stones(count, self.__sphere, {}, {}))
-        wanted = []
-        for (i, tile) in enumerate(self.__tiles):
-            kept = self.__smalls.get(tile.key)
+        self.__lay_stones(self.__make_stones(self.__sphere, {}, {}))
+        for i in range(count):
+            kept = self.__smalls.get(keys[i])
             if kept is not None:
-                self.__smalls.move_to_end(tile.key)
+                self.__smalls.move_to_end(keys[i])
                 self.__scene.put_small(i, kept[0])
                 self.__tiny[i] = kept[1]
                 self.__shown[i] = 1.0
-            else:
-                wanted.append((self.__page, i, tile.key, tile))
-        for i in range(count):
-            if self.__shown[i]:
                 self.__dress(i)
-        self.__loader.want(small=wanted, fine=[])
+        self.__loader.want(fine=[])
+        self.__want_small()
         self.set_playing(*self.__track, self.__is_playing)
 
     def __appear(self):
@@ -712,7 +839,7 @@ class Space(Gtk.Overlay):
         self.__loader.want(small=[], fine=[])
         self.__pointer = self.__hover = None
         if landed:
-            self.__tiles = []
+            (self.__tiles, self.__signs) = ([], [])
             self.__canvas.open_playing()
             self.__canvas.grab_focus()
 
@@ -722,6 +849,7 @@ class Space(Gtk.Overlay):
             @param stones as Stones
         """
         self.__stones = stones
+        self.__put_on_wall(stones)
         self.__grows.clear()
         self.__hover = None
         for i in range(len(self.__tiles)):
@@ -819,6 +947,32 @@ class Space(Gtk.Overlay):
                 self.__coming[i] = time
                 small -= 1
 
+    def __want_small(self, shape=None):
+        """
+            Ask for the pictures that aren't here yet, those first that will
+            be seen first
+            @param shape as int => the one it will be
+        """
+        shape = self.__to if shape is None else shape
+        wanted = [i for i in range(len(self.__tiles))
+                  if not self.__shown[i] and i not in self.__coming]
+        if shape == SPHERE:
+            (yaw, pitch) = self.__turn_to or (self.__yaw, self.__pitch)
+            look = (cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw))
+
+            def away(i):
+                stone = self.__stones.of[i][0] * 16
+                (lon, lat) = self.__stones.fixed[stone + 2:stone + 4]
+                return -(look[0] * cos(lat) * sin(lon) + look[1] * sin(lat) +
+                         look[2] * cos(lat) * cos(lon))
+            wanted.sort(key=away)
+        elif shape == SIDE:
+            middle = (self.__side + self.__wide / 2) / self.__high *\
+                self.__rows_to * self.__rows_to
+            wanted.sort(key=lambda i: abs(i - middle))
+        self.__loader.want(small=[(self.__page, i, self.__keys[i],
+                                   self.__tiles[i]) for i in wanted])
+
     def __want_fine(self):
         """
             Ask for finer pictures of what is seen well
@@ -834,7 +988,7 @@ class Space(Gtk.Overlay):
                 wanted.append(i)
         if set(wanted) != self.__asked:
             self.__asked = set(wanted)
-            self.__loader.want(fine=[(self.__page, i, self.__tiles[i].key,
+            self.__loader.want(fine=[(self.__page, i, self.__keys[i],
                                       self.__tiles[i])
                                      for i in reversed(wanted)])
 
@@ -847,12 +1001,11 @@ class Space(Gtk.Overlay):
         """
         (w, h) = (self.__wide, self.__high)
         scale = self.get_scale_factor()
-        count = len(self.__tiles)
+        count = self.__real
         if shape == WALL:
-            (across, pitch, top) = self.__canvas.grid
-            first = int(top / pitch) * across
-            return list(range(max(0, first), min(count, first + across * (
-                int(h / pitch) + 2))))
+            places = {i: n for (n, i) in enumerate(self.__chosen)}
+            return [places[i] for i in self.__canvas.in_sight
+                    if i in places]
         elif shape == SIDE:
             pitch = h / self.__rows_to
             if pitch * REST * scale < 74:
@@ -915,22 +1068,31 @@ class Space(Gtk.Overlay):
             own work
         """
         (w, h) = (self.__wide, self.__high)
-        key = self.__tiles[self.__playing or 0].key
-        wanted = (self.__page, key, w, h)
+        # Letters are no stones of a picture
+        covers = [i for i in range(self.__real)
+                  if self.__tiles[i].kind != "mark"]
+        # What plays may have no picture of its own: the next cover that has
+        # one lends it
+        at = covers[0] if self.__playing is None else self.__playing
+        keys = [self.__tiles[i].key for i in [at] + [
+            i for i in covers if i > at][:30] + covers[:30]]
+        wanted = (self.__page, keys[0], w, h)
         if wanted == self.__picture_of and self.__picture:
             return
         self.__picture_of = wanted
         self.__composing += 1
         Thread(target=self.__lay, daemon=True, args=(
-            self.__composing, self.__page, key, w, h, self.__sphere,
+            self.__composing, self.__page, keys, covers, w, h, self.__sphere,
             self.__picture, self.__grid, self.__to == PICTURE)).start()
 
-    def __lay(self, number, page, key, w, h, sphere, was, grid, shown):
+    def __lay(self, number, page, keys, own, w, h, sphere, was, grid, shown):
         """
             See __compose()
             @param number as int => only the newest counts
             @param page as int
-            @param key as str => what the picture shows
+            @param keys as [str] => what the picture shows: the first of them
+                   that has a cover
+            @param own as [int] => the covers it can be laid with
             @param w as int
             @param h as int
             @param sphere as Sphere
@@ -949,7 +1111,10 @@ class Space(Gtk.Overlay):
                     break
                 sleep(0.05)
             (across, down, cell) = cells_for(w, h, max(24, round(h / STONE)))
-            cover = self.__covers.load(key, 720)
+            for key in keys:
+                cover = self.__covers.load(key, 720)
+                if cover is not None:
+                    break
             if cover is None:
                 GLib.idle_add(self.__on_laid, number, None, None, None, None,
                               False)
@@ -963,14 +1128,13 @@ class Space(Gtk.Overlay):
             ground.paste(picture.convert("RGB").resize(
                 (side * 3, side * 3), Image.LANCZOS),
                 ((across - side) // 2 * 3, (down - side) // 2 * 3))
-            count = len(self.__tiles)
             grey = bytes([32, 35, 41] * 9)
-            covers = b"".join(self.__tiny.get(i, grey) for i in range(count))
+            covers = b"".join(self.__tiny.get(i, grey) for i in own)
             (chosen, colors) = compose(ground.tobytes(), covers, across, down)
-            laid = {(n % across, n // across): (cover, colors[n])
+            laid = {(n % across, n // across): (own[cover], colors[n])
                     for (n, cover) in enumerate(chosen)}
             swaps = shown and bool(was) and grid == (across, down, cell)
-            stones = Stones(count, sphere, was if swaps else laid, laid)
+            stones = self.__make_stones(sphere, was if swaps else laid, laid)
             GLib.idle_add(self.__on_laid, number, page, laid,
                           (across, down, cell), stones, swaps,
                           priority=GLib.PRIORITY_HIGH_IDLE)
@@ -1030,10 +1194,32 @@ class Space(Gtk.Overlay):
         """
         (w, h) = (self.__wide, self.__high)
         rows = rows or self.__rows_to or 1
-        long = columns_of(len(self.__tiles), rows) * h / rows
+        long = columns_of(self.__real, rows) * h / rows
         if long <= w:
             return (long - w) / 2
         return max(0, min(long - w, scrolled))
+
+    @property
+    def __middle(self):
+        """
+            The cover nearest to the middle of the window: sideways, or in
+            the sphere
+            @return int
+        """
+        if self.__to == SIDE:
+            rows = self.__rows_to
+            column = int((self.__side + self.__wide / 2) /
+                         (self.__high / rows))
+            return max(0, min(self.__real - 1, column * rows + rows // 2))
+        (best, nearest) = (-2, 0)
+        for stone in range(len(self.__stones)):
+            i = int(self.__stones.loose[stone * LOOSE])
+            (lon, lat) = self.__stones.fixed[stone * 16 + 2:stone * 16 + 4]
+            near = sin(lat) * sin(self.__pitch) +\
+                cos(lat) * cos(self.__pitch) * cos(lon - self.__yaw)
+            if near > best and i < self.__real:
+                (best, nearest) = (near, i)
+        return nearest
 
     @property
     def __most_rows(self):
@@ -1041,7 +1227,7 @@ class Space(Gtk.Overlay):
             So many that the covers still reach from edge to edge
             @return int
         """
-        return max(2, min(24, int(sqrt(len(self.__tiles) * self.__high /
+        return max(2, min(24, int(sqrt(self.__real * self.__high /
                                        self.__wide))))
 
     def __side_for(self, i, rows=None):
@@ -1083,16 +1269,49 @@ class Space(Gtk.Overlay):
             Which way to look to see what plays
             @return (float, float)
         """
-        if self.__playing is None:
-            return (0, 0)
-        stone = self.__stones.of[self.__playing][0]
+        return (0, 0) if self.__playing is None else\
+            self.__place_of(self.__playing)
+
+    def __place_of(self, i):
+        """
+            Which way to look to see a cover
+            @param i as int
+            @return (float, float)
+        """
+        stone = self.__stones.of[i][0]
         (yaw, pitch) = self.__stones.fixed[stone * 16 + 2:stone * 16 + 4]
         # The short way round
         while yaw - self.__yaw > pi:
             yaw -= 2 * pi
         while yaw - self.__yaw < -pi:
             yaw += 2 * pi
-        return (yaw, max(-1.45, min(1.45, pitch)))
+        return (yaw, self.__tilt(pitch))
+
+    @property
+    def __far(self):
+        """
+            How much can be seen of the sphere at most: with few covers not
+            the dark above and below them
+            @return float => degrees, up and down
+        """
+        return min(FAR, degrees(2 * self.__reach) * 0.92)
+
+    def __see(self, view):
+        """
+            Come nearer in the sphere, or go back
+            @param view as float => degrees
+        """
+        self.__view_to = self.__wished = max(NEAR, min(self.__far, view))
+
+    def __tilt(self, pitch):
+        """
+            As far as one can look up or down while covers fill the window
+            @param pitch as float => radians
+            @return float
+        """
+        most = 1.45 if self.__reach > 1.5 else max(
+            0, self.__reach * 0.95 - radians(self.__view_to) / 2)
+        return max(-most, min(most, pitch))
 
     def __look(self):
         return turned(self.__yaw, self.__pitch)
@@ -1206,7 +1425,7 @@ class Space(Gtk.Overlay):
                   i not in self.__none]
         if set(wanted) != self.__asked:
             self.__asked = set(wanted)
-            self.__loader.want(fine=[(self.__page, i, self.__tiles[i].key,
+            self.__loader.want(fine=[(self.__page, i, self.__keys[i],
                                       self.__tiles[i])
                                      for i in reversed(wanted)])
 
@@ -1258,6 +1477,7 @@ class Space(Gtk.Overlay):
         if left:
             self.__view = self.__view_to if abs(left) < 0.03 else\
                 self.__view + left * soon
+            self.__pitch = self.__tilt(self.__pitch)
             busy = True
         if self.__to == SPHERE:
             # The eye leans a little to where the mouse is
@@ -1309,7 +1529,7 @@ class Space(Gtk.Overlay):
             @param y as float
         """
         self.__yaw += x
-        self.__pitch = max(-1.45, min(1.45, self.__pitch + y))
+        self.__pitch = self.__tilt(self.__pitch + y)
 
 #######################
 # PRIVATE: DRAWING    #
@@ -1330,7 +1550,7 @@ class Space(Gtk.Overlay):
         t = far * far * (3 - 2 * far)
         focal = focals[self.__from] + (focals[self.__to] -
                                        focals[self.__from]) * t
-        (across, pitch, top) = self.__canvas.grid
+        (across, pitch, top, left) = self.__canvas.grid
         rows = self.__rows or 1
         side = (rows, h / rows, (self.__side_from if self.__rows_since else
                                  self.__side) * scale, 0)
@@ -1345,7 +1565,7 @@ class Space(Gtk.Overlay):
             "uSize": (w, h, REST, GROWS),
             "uShape": (self.__from, self.__to, far, focal),
             "uFocal": focals,
-            "uWall": (across, pitch * scale, top * scale, 0),
+            "uWall": (across, pitch * scale, top * scale, left * scale),
             "uSide": side, "uSideTo": side_to,
             "uTurn": (min(1, (time - self.__rows_since) / ROWS_MS)
                       if self.__rows_since else 1, self.__sphere.step,
@@ -1372,6 +1592,8 @@ class Space(Gtk.Overlay):
         (x, y, half) = spot
         i = int(self.__stones.loose[self.__hover * LOOSE])
         tile = self.__tiles[i]
+        if tile.kind == "mark":
+            return
         (w, h) = (self.__wide, self.__high)
         lines = []
         for (text, size, color) in ((tile.name, 14, TEXT),
@@ -1440,7 +1662,24 @@ class Space(Gtk.Overlay):
 #######################
     def __under(self, x, y):
         """
-            Which stone lies there
+            Which stone is seen there. A thin letter is a strip at the right
+            of its place, and the ground beside it is nobody's
+            @param x as float
+            @param y as float
+            @return int/None
+        """
+        stone = self.__placed(x, y)
+        if stone is None or self.__canvas.square or self.__to == PICTURE or\
+                self.__tile(stone).kind != "mark":
+            return stone
+        spot = self.__spot(stone)
+        if spot is not None and x < spot[0] + spot[2] * (1 - 2 * THIN) - 5:
+            return None
+        return stone
+
+    def __placed(self, x, y):
+        """
+            Which stone has its place there
             @param x as float
             @param y as float
             @return int/None
@@ -1450,7 +1689,7 @@ class Space(Gtk.Overlay):
             return None
         if self.__to == SIDE:
             i = at_side(x, y, self.__rows_to, h / self.__rows_to,
-                        self.__side, 0, len(self.__tiles), REST)
+                        self.__side, 0, self.__real, REST)
             return None if i is None else self.__stones.of[i][0]
         elif self.__to == SPHERE:
             rank = self.__sphere.at(*looked_at(
@@ -1504,6 +1743,7 @@ class Space(Gtk.Overlay):
         self.__trail.append((now(), event.x, event.y))
         del self.__trail[:-12]
         self.__touched = now()
+        self.__strayed = True
         if self.__to == SIDE:
             self.__side = self.__in_side(self.__side - dx)
         elif self.__to == SPHERE:
@@ -1530,7 +1770,7 @@ class Space(Gtk.Overlay):
         self.__turn_speed = self.__pan_speed = (0, 0)
         if event.button == 3:
             stone = self.__under(event.x, event.y)
-            if stone is not None:
+            if stone is not None and self.__tile(stone).kind != "mark":
                 self.emit("menu", self.__tile(stone), None)
             return True
         if event.button != 1:
@@ -1555,7 +1795,9 @@ class Space(Gtk.Overlay):
         if stone is None:
             return True
         tile = self.__tile(stone)
-        if tile.kind == "artist":
+        if tile.kind == "mark":
+            self.emit("mark", tile)
+        elif tile.kind == "artist":
             self.emit("artist", tile.name)
         elif int(self.__stones.loose[stone * LOOSE]) == self.__playing:
             self.emit("pause")
@@ -1622,7 +1864,7 @@ class Space(Gtk.Overlay):
         (found, x, y) = gesture.get_bounding_box_center()
         self.__touched = now()
         if self.__to == SPHERE:
-            self.__view_to = max(NEAR, min(FAR, view / much))
+            self.__see(view / much)
         elif self.__to == PICTURE:
             self.__anchor = (x, y) if found else None
             self.__zoom_to = max(1, min(self.__most_zoom, zoom * much))
@@ -1652,10 +1894,15 @@ class Space(Gtk.Overlay):
 
 class Corner(Gtk.Revealer):
     """
-        The buttons for the shapes and the slider for more or fewer covers.
-        They come with the mouse and go when it rests
+        The tool at the right edge, as on the phone: how the covers hang,
+        how large they are, and in which order. It comes with the mouse and
+        goes when it rests
     """
     REST = 2600
+    __gsignals__ = {
+        # "shelves", an order, or "settings"
+        "wanted": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
 
     def __init__(self, space, canvas):
         """
@@ -1669,39 +1916,76 @@ class Corner(Gtk.Revealer):
         self.__rest_id = None
         self.__since = 0
         self.__quiet = False
-        self.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        self.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
         self.set_transition_duration(180)
+        self.__order = None
+        self.__orders = ()
+        self.__shelved = None
         self.set_halign(Gtk.Align.END)
         self.set_valign(Gtk.Align.END)
-        self.set_margin_end(24)
-        self.set_margin_bottom(18)
-        box = self.__box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
-        box.get_style_context().add_class("corner")
+        # Clear of the scrollbar
+        self.set_margin_end(14)
+        self.set_margin_bottom(14)
+        self.__box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        self.__box.get_style_context().add_class("corner")
+        # In a low window it lies in two columns
+        self.__ends = []
+        self.__parts = [Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+                        for i in range(2)]
+        for part in self.__parts:
+            part.set_valign(Gtk.Align.END)
+            self.__box.add(part)
+        (box, rest) = self.__parts
         self.__buttons = {}
         for (name, tip) in (
                 ("wall", "The wall"),
+                ("shelves", "Shelves: up and down, and each one sideways"),
                 ("side", "Sideways: drag it left and right"),
                 ("sphere", "All around you: drag to turn it"),
                 ("picture", "One big picture: what plays, made of all "
                             "covers")):
-            button = IconButton("shape-" + name, tip, 20)
+            button = IconButton(name if name == "shelves" else
+                                "shape-" + name, tip, 20, chosen=True)
             button.connect("clicked", self.__on_clicked, name)
             box.add(button)
             self.__buttons[name] = button
-        self.__scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,
+        self.__scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL,
                                                 0, 1, 0.02)
         self.__scale.set_draw_value(False)
-        self.__scale.set_size_request(120, -1)
-        self.__scale.set_valign(Gtk.Align.CENTER)
-        self.__scale.set_margin_start(6)
-        self.__scale.set_margin_end(10)
-        self.__scale.set_tooltip_text("Fewer covers, or more")
+        self.__scale.set_size_request(-1, HIGH)
+        self.__scale.set_halign(Gtk.Align.CENTER)
+        self.__scale.set_margin_top(4)
+        self.__scale.set_margin_bottom(4)
+        self.__scale.set_tooltip_text("Large covers, or many")
         self.__scale.get_accessible().set_name("How many covers")
         self.__scale.get_style_context().add_class("volume")
         self.__scale.connect("value-changed", self.__on_scale)
-        box.add(self.__scale)
-        self.add(box)
-        box.show_all()
+        self.__scale.connect("button-release-event", lambda *x:
+                             GLib.idle_add(self.__give_keys_back) and False)
+        for part in ("few", self.__scale, "many"):
+            if isinstance(part, str):
+                part = Gtk.Image.new_from_surface(icon(
+                    part, 18, TEXT2, self.get_scale_factor()))
+                part.set_margin_top(6)
+                part.set_margin_bottom(4)
+                part.set_no_show_all(True)
+                part.show()
+                self.__ends.append(part)
+            rest.add(part)
+        # By name and by date, one under the other: the one that counts is
+        # light, and pressed again it turns round
+        self.__ways = []
+        for way in WAYS:
+            button = IconButton(way[0], "Sort: " + SAYS[way[0]], 20,
+                                chosen=True)
+            button.connect("clicked", self.__on_way, way)
+            rest.add(button)
+            self.__ways.append((way, button))
+        gear = IconButton("settings", "Preferences", 20)
+        gear.connect("clicked", lambda x: self.emit("wanted", "settings"))
+        rest.add(gear)
+        self.add(self.__box)
+        self.__box.show_all()
         # The mouse rests here after a press on a button: the wheel goes on
         # working. Over the slider it moves the slider
         self.add_events(Gdk.EventMask.SCROLL_MASK |
@@ -1714,13 +1998,51 @@ class Corner(Gtk.Revealer):
         space.connect("changed", lambda x: self.update())
         self.update()
 
+    def show_order(self, order, orders, shelved):
+        """
+            Say how the page is sorted
+            @param order as str/None => None: it can't be
+            @param orders as (str) => what this page offers
+            @param shelved as bool
+        """
+        (self.__order, self.__orders, self.__shelved) = (order, orders,
+                                                         shelved)
+        self.update()
+
+    def __on_way(self, button, way):
+        both = [o for o in way if o in self.__orders]
+        if self.__order in both:
+            self.emit("wanted", both[(both.index(self.__order) + 1) %
+                                     len(both)])
+        elif both:
+            self.emit("wanted", both[0])
+
     def update(self):
         """
-            Show which shape it is, and how many covers
+            Show which shape it is, how many covers, and their order
         """
         shape = self.__space.shape
+        if not self.__space.is_usable:
+            self.set_reveal_child(False)
         for (name, button) in self.__buttons.items():
-            button.set_on(name == shape)
+            button.set_on(name == shape and not (
+                name == "wall" and self.__shelved) or
+                name == "shelves" and shape == "wall" and
+                bool(self.__shelved))
+        self.__buttons["shelves"].set_visible(self.__order is not None)
+        for (way, button) in self.__ways:
+            both = [o for o in way if o in self.__orders]
+            button.set_visible(self.__order is not None and bool(both))
+            if both:
+                here = self.__order in both
+                button.set_icon(self.__order if here else both[0])
+                button.set_on(here)
+                says = "Sorted: %s%s" % (
+                    SAYS[self.__order], ". Press to turn it round"
+                    if len(both) > 1 else "") if here else\
+                    "Sort: " + SAYS[both[0]]
+                button.set_tooltip_text(says)
+                button.get_accessible().set_name(says)
         self.__quiet = True
         self.__scale.set_value(
             1 - (self.__canvas.wanted_pitch - 130) / 190
@@ -1736,9 +2058,41 @@ class Corner(Gtk.Revealer):
             return
         self.__since = now()
         self.show()
+        # Whole, or in two columns, or in those without what isn't needed
+        room = self.get_parent().get_allocated_height() - 44
+        for part in self.__ends:
+            part.show()
+        self.__scale.set_size_request(-1, HIGH)
+        high = [part.get_preferred_height()[1] for part in self.__parts]
+        self.__box.set_orientation(Gtk.Orientation.HORIZONTAL if room <
+                                   sum(high) else Gtk.Orientation.VERTICAL)
+        if room < max(high):
+            for part in self.__ends:
+                part.hide()
+            self.__scale.set_size_request(-1, max(40, HIGH - 60 - (
+                max(high) - room)))
         self.set_reveal_child(True)
         if self.__rest_id is None:
             self.__rest_id = GLib.timeout_add(300, self.__on_rest)
+
+    def __give_keys_back(self):
+        """
+            Whoever pulled the slider with the mouse doesn't mean to go on
+            with the keyboard there
+        """
+        self.__canvas.grab_focus()
+        return False
+
+    def take_keys(self):
+        """
+            The keyboard asks for the tool: it comes, and its first button
+            that is on has the keys. Tab goes on, Escape gives them back
+        """
+        self.wake()
+        for button in self.__buttons.values():
+            if button.is_on and button.get_visible():
+                button.grab_focus()
+                return
 
     @property
     def buttons(self):
@@ -1756,11 +2110,21 @@ class Corner(Gtk.Revealer):
         """
         return self.__scale
 
+    @property
+    def has_keys(self):
+        """
+            True if the keyboard is in here
+            @return bool
+        """
+        focus = self.get_toplevel().get_focus()
+        return focus is not None and focus.is_ancestor(self)
+
     def __on_rest(self):
         inside = self.__box.get_state_flags() & Gtk.StateFlags.PRELIGHT or\
             any(b.get_state_flags() & (Gtk.StateFlags.PRELIGHT |
                                        Gtk.StateFlags.ACTIVE)
-                for b in list(self.__buttons.values()) + [self.__scale])
+                for b in list(self.__buttons.values()) + [self.__scale]) or\
+            self.has_keys
         if inside or now() - self.__since < self.REST:
             return True
         self.__rest_id = None
@@ -1768,6 +2132,18 @@ class Corner(Gtk.Revealer):
         return False
 
     def __on_clicked(self, button, name):
+        if name in ("wall", "shelves"):
+            # The wall is hung first, so that the covers fly to where they
+            # belong
+            if self.__order is not None and\
+                    (name == "shelves") != bool(self.__shelved):
+                self.emit("wanted", name)
+            if self.__space.shape != "wall":
+                self.__space.set_shape("wall")
+                App().settings.set_value("wall-shape",
+                                         GLib.Variant("s", "wall"))
+            self.update()
+            return
         if self.__space.set_shape(name):
             App().settings.set_value("wall-shape", GLib.Variant("s", name))
         else:

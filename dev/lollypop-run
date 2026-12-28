@@ -9,6 +9,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(1, ROOT)
 sys.dont_write_bytecode = True
 
+import ctypes  # noqa: E402
+# Four loaders read whole pictures: without this the C library keeps the room
+# of each in its thread for ever (M_MMAP_THRESHOLD; before any thread begins)
+try:
+    ctypes.CDLL("libc.so.6").mallopt(-3, 65536)
+except OSError:
+    pass
+
 import gi  # noqa: E402
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gst", "1.0")

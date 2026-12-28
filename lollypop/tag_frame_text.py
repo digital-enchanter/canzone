@@ -35,7 +35,7 @@ class FrameTextTag(FrameTag):
         """
         try:
             (d, t) = splitUnicode(self.frame, self.encoding)
-            return decodeUnicode(t, self.encoding)
+            return decodeUnicode(t, self.encoding).rstrip("\x00")
         except Exception as e:
             Logger.error("FrameTextTag::string: %s, %s", e, self.frame)
             return ""

@@ -11,24 +11,24 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 from gi.repository import Gio, GLib
-from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_TYPE,\
-    FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE
+from time import monotonic
 
-from lollypop.define import App, ScanType
-from lollypop.utils_file import is_audio
+from lollypop.define import App, FileType, ScanType
+from lollypop.utils_file import get_file_type, is_audio
 from lollypop.logger import Logger
 
 
-SCAN_QUERY_INFO = "{},{}".format(FILE_ATTRIBUTE_STANDARD_TYPE,
-                                 FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+SCAN_QUERY_INFO = "standard::type,standard::content-type"
 
 
 class Inotify:
     """
         Inotify support
     """
-    # 2 seconds before updating database
+    # 2 seconds of rest before updating database, but not later than 20
+    # seconds after the first change: somebody may be copying for hours
     __TIMEOUT = 2000
+    __LATEST = 20
 
     def __init__(self):
         """
@@ -37,6 +37,8 @@ class Inotify:
         self.__monitors = {}
         self.__collection_timeout_id = None
         self.__disable_timeout_id = None
+        self.__changed = set()
+        self.__since = 0
 
     def add_monitor(self, uri):
         """
@@ -65,6 +67,7 @@ class Inotify:
             self.__disable_timeout_id = None
         if self.__collection_timeout_id is not None:
             GLib.source_remove(self.__collection_timeout_id)
+            self.__collection_timeout_id = None
         if self.__disable_timeout_id is not None:
             GLib.source_remove(self.__disable_timeout_id)
         self.__disable_timeout_id = GLib.timeout_add(timeout, on_timeout)
@@ -72,10 +75,28 @@ class Inotify:
 #######################
 # PRIVATE             #
 #######################
+    def __is_music(self, f):
+        """
+            Does it matter to the library that this one changed?
+            @param f as Gio.File
+            @return bool
+        """
+        file_type = get_file_type(f.get_uri())
+        if file_type != FileType.UNKNOWN:
+            return file_type == FileType.AUDIO
+        try:
+            info = f.query_info(SCAN_QUERY_INFO, Gio.FileQueryInfoFlags.NONE,
+                                None)
+            return info.get_file_type() == Gio.FileType.DIRECTORY or\
+                is_audio(info)
+        except GLib.Error:
+            # It is gone, and may have been a folder
+            return True
+
     def __on_dir_changed(self, monitor, changed_file, other_file, event):
         """
-            Stop collection scanner if running
-            Delayed update by default
+            Remember which folder changed, and read all of them together
+            once it is quiet
             @param monitor as Gio.FileMonitor
             @param changed_file as Gio.File/None
             @param other_file as Gio.File/None
@@ -86,46 +107,28 @@ class Inotify:
         try:
             changed_uri = changed_file.get_uri()
             # Do not monitor our self
-            if changed_uri in self.__monitors.keys() and\
-                    self.__monitors[changed_uri] == monitor:
+            if self.__monitors.get(changed_uri) == monitor or\
+                    not self.__is_music(changed_file):
                 return
-
-            if changed_file.query_exists():
-                # Ignore non audio
-                info = changed_file.query_info(SCAN_QUERY_INFO,
-                                               Gio.FileQueryInfoFlags.NONE)
-                if info.get_file_type() != Gio.FileType.DIRECTORY and\
-                        is_audio(info):
+            parent = changed_file.get_parent()
+            if not self.__changed:
+                self.__since = monotonic()
+            self.__changed.add(changed_uri if parent is None else
+                               parent.get_uri())
+            if self.__collection_timeout_id is not None:
+                if monotonic() - self.__since > self.__LATEST:
                     return
-
-            # Stop collection scanner and wait
-            if App().scanner.is_locked():
-                App().scanner.stop()
-                GLib.timeout_add(self.__TIMEOUT,
-                                 self.__on_dir_changed,
-                                 monitor,
-                                 changed_file,
-                                 other_file,
-                                 event)
-            # Run update delayed
-            else:
-                if self.__collection_timeout_id is not None:
-                    GLib.source_remove(self.__collection_timeout_id)
-                if changed_file.has_parent():
-                    uris = [changed_file.get_parent().get_uri()]
-                else:
-                    uris = [changed_uri]
-                self.__collection_timeout_id = GLib.timeout_add(
-                                                 self.__TIMEOUT,
-                                                 self.__run_collection_update,
-                                                 uris)
+                GLib.source_remove(self.__collection_timeout_id)
+            self.__collection_timeout_id = GLib.timeout_add(
+                                             self.__TIMEOUT,
+                                             self.__run_collection_update)
         except Exception as e:
-            Logger.error("Inotify::__on_dir_changed()", e)
+            Logger.error("Inotify::__on_dir_changed(): %s", e)
 
-    def __run_collection_update(self, uris=[]):
+    def __run_collection_update(self):
         """
-            Run a collection update
-            @param uris as [str]
+            Run a collection update. If one goes on, this comes after it
         """
         self.__collection_timeout_id = None
+        (uris, self.__changed) = (sorted(self.__changed), set())
         App().scanner.update(ScanType.NEW_FILES, uris)

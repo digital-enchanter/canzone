@@ -696,9 +696,12 @@ class Stage(Gtk.DrawingArea):
 
     def __on_release(self, widget, event):
         found = self.__find(event.x, event.y)
-        if event.button != 1 or found is None:
+        if event.button != 1:
             return True
-        if found == "cover":
+        if found is None:
+            # Beside the cover is the way out
+            self.close()
+        elif found == "cover":
             self.__flash = now()
             App().player.play_pause()
             self.__start_ticking()

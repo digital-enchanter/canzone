@@ -13,6 +13,8 @@
 from gi.repository import GLib, Gio, Gtk
 
 import itertools
+import sqlite3
+from os import path
 from time import time
 from gettext import gettext as _
 
@@ -51,6 +53,7 @@ class DatabaseUpgrade:
             if v is not None:
                 version = v[0]
             if version < self.version:
+                self.__keep(db, version)
                 for i in range(version + 1, self.version + 1):
                     try:
                         if isinstance(self._UPGRADES[i], str):
@@ -62,8 +65,31 @@ class DatabaseUpgrade:
                     except Exception as e:
                         Logger.error("DB upgrade %s failed: %s" %
                                      (i, e))
-                sql.execute("PRAGMA user_version=%s" % self.version)
+                    # A step that is done isn't done twice, whatever happens
+                    sql.execute("PRAGMA user_version=%s" % i)
+                    SqlCursor.commit(db)
         SqlCursor.remove(db)
+
+    def __keep(self, db, version):
+        """
+            Keep an old library as it was before the steps
+            @param db as Database
+            @param version as int => 0: a new one
+        """
+        if version == 0:
+            return
+        try:
+            with SqlCursor(db) as sql:
+                place = next(row[2] for row in
+                             sql.execute("PRAGMA database_list")
+                             if row[1] == "main")
+                kept = "%s.before-%s" % (place, version)
+                if place and not path.exists(kept):
+                    copy = sqlite3.connect(kept)
+                    sql.backup(copy)
+                    copy.close()
+        except Exception as e:
+            Logger.error("DB copy failed: %s", e)
 
     @property
     def version(self):
@@ -104,7 +130,8 @@ class DatabasePlaylistsUpgrade(DatabaseUpgrade):
                                    WHERE playlist_id=?", (Type.LOVED,))
             with SqlCursor(App().db, True) as sql2:
                 for uri in list(itertools.chain(*result)):
-                    sql2.execute("UPDATE tracks SET loved=1 WHERE uri=?",
+                    # Since Lollypop 1.4.8 a 2 is a star, and 1 is none
+                    sql2.execute("UPDATE tracks SET loved=2 WHERE uri=?",
                                  (uri,))
 
 
@@ -314,11 +341,15 @@ class DatabaseAlbumsUpgrade(DatabaseUpgrade):
         """
             Get rid of paths
         """
-        paths = App().settings.get_value("music-path")
-        uris = []
-        for path in paths:
-            uris.append(GLib.filename_to_uri(path))
-        App().settings.set_value("music-uris", GLib.Variant("as", uris))
+        # Canzone hasn't got it, and asking for what isn't there ends the
+        # program. Its own first start finds the music folder
+        if App().settings.get_property("settings-schema").has_key(  # noqa
+                "music-path"):
+            paths = App().settings.get_value("music-path")
+            uris = []
+            for folder in paths:
+                uris.append(GLib.filename_to_uri(folder))
+            App().settings.set_value("music-uris", GLib.Variant("as", uris))
         with SqlCursor(db, True) as sql:
             sql.execute("ALTER TABLE albums RENAME TO tmp_albums")
             sql.execute("""CREATE TABLE albums (

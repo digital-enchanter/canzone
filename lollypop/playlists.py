@@ -104,8 +104,6 @@ class Playlists(GObject.GObject):
             @return playlist_id as int
             @thread safe
         """
-        if name == _("Loved tracks"):
-            return Type.LOVED
         lastrowid = 0
         with SqlCursor(self, True) as sql:
             result = sql.execute("INSERT INTO playlists (name, mtime)\
@@ -370,9 +368,6 @@ class Playlists(GObject.GObject):
             @param playlist_name as str
             @return playlst id as int
         """
-        if playlist_name == _("Loved tracks"):
-            return Type.LOVED
-
         with SqlCursor(self) as sql:
             result = sql.execute("SELECT rowid\
                                  FROM playlists\
@@ -658,26 +653,15 @@ class Playlists(GObject.GObject):
             sql.execute("UPDATE playlists SET synced = synced & ~(1<<?)",
                         (index,))
 
-    def import_tracks(self, uri):
+    def follow(self, old, new):
         """
-            Import file as playlist
-            @param uri as str
+            A song got another address: it keeps its places in the lists
+            @param old as str => uri
+            @param new as str
         """
-        f = Gio.File.new_for_uri(uri)
-        # Create playlist and get id
-        basename = ".".join(f.get_basename().split(".")[:-1])
-        playlist_id = self.get_id(basename)
-        if playlist_id is  None:
-            playlist_id = self.add(basename)
-
-        # Load playlist
-        parser = TotemPlParser.Parser.new()
-        uris = []
-        parser.connect("entry-parsed", self.__on_entry_parsed,
-                       playlist_id, uris)
-        parser.parse_async(f.get_uri(), True,
-                           None, self.__on_parse_finished,
-                           playlist_id, uris)
+        with SqlCursor(self, True) as sql:
+            sql.execute("UPDATE main.tracks SET uri=? WHERE uri=?",
+                        (new, old))
 
     def get_cursor(self):
         """
@@ -694,28 +678,3 @@ class Playlists(GObject.GObject):
 #######################
 # PRIVATE             #
 #######################
-    def __on_parse_finished(self, parser, result, playlist_id, uris):
-        """
-            Add tracks to playlists
-            @param parser as TotemPlParser.Parser
-            @param result as Gio.AsyncResult
-            @param playlist_id as int
-            @param uris as [str]
-        """
-        self.clear(playlist_id)
-        self.add_uris(playlist_id, uris)
-        with SqlCursor(self, True) as sql:
-            sql.execute("UPDATE playlists SET mtime=?\
-                         WHERE rowid=?", (datetime.now().strftime("%s"),
-                                          playlist_id))
-
-    def __on_entry_parsed(self, parser, uri, metadata, playlist_id, uris):
-        """
-            Play stream
-            @param parser as TotemPlParser.Parser
-            @param track uri as str
-            @param metadata as GLib.HastTable
-            @param playlist_id as int
-            @param uris as [str]
-        """
-        uris.append(uri)

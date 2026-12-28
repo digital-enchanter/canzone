@@ -13,16 +13,25 @@
 import cairo
 from gi.repository import Gdk, GObject, Gtk
 
+from collections import OrderedDict
 from math import ceil, exp
 
+from PIL import Image
+
+from lollypop.wall_letters import needs, paint
 from lollypop.wall_library import Tile
 from lollypop.wall_theme import (
-    GROUND, GROWN, GROW_MS, MOVE_MS, PITCH, REST, TEXT, TEXT2,
-    disc, ease, ms, now, rgb, rounded, star, tone, wheel, write)
+    GROWN, GROW_MS, MOVE_MS, PITCH, REST, TEXT, TEXT2,
+    disc, ease, icon, ms, now, rgb, rounded, star, tone, wheel, write)
 
 ROW = 32          # a song in an opened album
 LONG_ROW = 46     # a song in a list, with its picture
 MOST_ROWS = 40
+THIN = 0.3        # how wide a letter is, of a cover
+PULL = 8          # so far with the button held, and it is no click any more
+(LEAST_PITCH, WHOLE_PITCH) = (110, 280)     # when all must be seen at once
+SHELF = 1024      # places counted for each shelf, a quarter of them on the
+                  # left, where covers go that were moved out of sight
 
 
 class WallCanvas(Gtk.DrawingArea):
@@ -47,6 +56,9 @@ class WallCanvas(Gtk.DrawingArea):
                  (GObject.TYPE_PYOBJECT, GObject.TYPE_PYOBJECT)),
         "all-songs": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "pointed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
+        # A letter between the covers was pressed
+        "mark": (GObject.SignalFlags.RUN_FIRST, None,
+                 (GObject.TYPE_PYOBJECT,)),
         # Other covers hang here now
         "hung": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
@@ -81,6 +93,23 @@ class WallCanvas(Gtk.DrawingArea):
         self.__lit = 0
         self.__empty = ""
         self.__all_starred = False
+        # On shelves each letter has a row of its own that runs sideways
+        self.__shelved = False
+        self.__whole = False
+        self.__shifts = {}
+        self.__slides = {}
+        self.__ends = {}
+        self.__marks = OrderedDict()
+        self.__seen_marks = set()
+        self.__small = {}
+        self.__shelf_under = None
+        # A shelf that is being pulled: which, where the mouse was last, when,
+        # how fast, and whether it is more than a click by now
+        self.__pull = None
+        self.__late = {}
+        self.letters = "divider"
+        # As large as a cover, or a thin strip; on shelves always thin
+        self.square = False
         self.__width = 0
         self.__pitch = self.__wanted_pitch = PITCH
         self.__across = 0
@@ -106,15 +135,24 @@ class WallCanvas(Gtk.DrawingArea):
         self.connect("notify::scale-factor", lambda *x: self.__set_sizes())
         self.__covers.connect("loaded", self.__on_loaded)
 
-    def show_tiles(self, tiles, heads=[], empty="", all_starred=False):
+    def show_tiles(self, tiles, heads=[], empty="", all_starred=False,
+                   shelved=False, whole=False):
         """
             Show other pictures
             @param tiles as [Tile]
             @param heads as [Tile] => larger ones that come first
             @param empty as str => said when there is nothing to show
             @param all_starred as bool => then a star says nothing at rest
+            @param shelved as bool => a row for each mark among the tiles
+            @param whole as bool => so large that all can be seen at once
         """
+        self.__whole = whole
         self.__all_starred = all_starred
+        self.__shelved = shelved and any(t.kind == "mark" for t in tiles)
+        self.__shifts.clear()
+        self.__slides.clear()
+        self.__late.clear()
+        self.__pull = None
         self.__tiles = tiles
         self.__heads = heads
         self.__empty = empty
@@ -218,7 +256,93 @@ class WallCanvas(Gtk.DrawingArea):
             Move the wall by the wheel, wherever in the window it turned
             @param event as Gdk.EventScroll
         """
-        self.__glide(wheel(event)[1] * self.__pitch * 0.75)
+        (dx, dy, fingers) = wheel(event)
+        if self.__shelved and (abs(dx) > abs(dy) or
+                               event.state & Gdk.ModifierType.SHIFT_MASK):
+            shelf = self.__shelf_at(event.y)
+            if shelf is not None:
+                self.slide(shelf, (dx or dy) * self.__pitch * 0.75)
+                return
+        self.__glide(dy * self.__pitch * 0.75)
+
+    def slide(self, shelf, distance):
+        """
+            Move one shelf sideways
+            @param shelf as Tile => its mark
+            @param distance as float
+        """
+        wanted = self.__slides.get(shelf.name, self.__shifts.get(
+            shelf.name, 0)) + distance
+        self.__slides[shelf.name] = max(0, min(wanted, max(
+            0, self.__ends.get(shelf.name, 0) - self.__width)))
+        self.__start_ticking()
+
+    @property
+    def shifts(self):
+        """
+            How far each shelf was moved
+            @return {str: float}
+        """
+        return {**self.__shifts, **self.__slides}
+
+    @shifts.setter
+    def shifts(self, shifts):
+        """
+            Move the shelves at once
+            @param shifts as {str: float}
+        """
+        if self.__shelved and shifts:
+            self.__shifts = {name: max(0, min(shift, self.__ends.get(
+                name, 0) - self.__width)) for (name, shift) in shifts.items()}
+            self.__place(False)
+
+    def go_to(self, tile):
+        """
+            Bring a picture to the upper part of the wall
+            @param tile as Tile
+        """
+        if tile.box is not None:
+            top = self.adjustment.get_value()
+            self.__glide(tile.box[1] - self.__pitch * (
+                0.06 if tile.kind == "mark" else 0.6) - top)
+            if self.__shelved and tile.shelf not in (None, tile):
+                self.slide(tile.shelf, tile.box[0] - self.__width * 0.4)
+
+    def stand_at(self, tile):
+        """
+            Be where this picture hangs, at once and with it in the middle:
+            somebody comes back from another shape
+            @param tile as Tile
+        """
+        if tile.box is None:
+            return
+        (x, y, wide, high) = tile.box
+        a = self.adjustment
+        self.__wanted = None
+        a.set_value(max(0, min(y + high / 2 - a.get_page_size() / 2,
+                               a.get_upper() - a.get_page_size())))
+        shelf = tile.shelf
+        if self.__shelved and shelf not in (None, tile) and not (
+                self.__pitch * 0.4 < x < self.__width - wide):
+            self.__slides.pop(shelf.name, None)
+            shift = self.__shifts.get(shelf.name, 0)
+            self.__shift(shelf.name, max(0, min(
+                shift + x + wide / 2 - self.__width / 2,
+                self.__ends.get(shelf.name, 0) - self.__width)) - shift)
+
+    def __shelf_at(self, y):
+        """
+            Whose shelf is at this height
+            @param y as float
+            @return Tile/None
+        """
+        y += self.adjustment.get_value()
+        found = None
+        for tile in self.__tiles:
+            if tile.kind == "mark" and tile.box is not None and\
+                    tile.box[1] - self.__pitch * 0.07 <= y:
+                found = tile
+        return found
 
     @property
     def tiles(self):
@@ -239,11 +363,51 @@ class WallCanvas(Gtk.DrawingArea):
     @property
     def grid(self):
         """
-            How the covers hang, for the other shapes
-            @return (int, float, float) => across, pitch, scrolled
+            How the covers hang, for the other shapes. A narrow letter
+            hangs at the right side of its place
+            @return (int, float, float, float) => across, pitch, scrolled,
+                    and px from the left to the first
         """
+        if self.__shelved:
+            return (SHELF, self.__pitch, self.adjustment.get_value(),
+                    -SHELF / 4 * self.__pitch)
         return (self.__across or 1, self.__pitch,
-                self.adjustment.get_value())
+                self.adjustment.get_value(), 0)
+
+    @property
+    def numbers(self):
+        """
+            Where in this grid each picture hangs, counted row by row
+            @return [float]
+        """
+        pitch = self.__pitch
+        if not self.__width or any(t.box is None for t in self.__tiles):
+            return list(range(len(self.__tiles)))
+        if not self.__shelved:
+            return [t.row * self.__across + int(t.box[0] // pitch)
+                    for t in self.__tiles]
+        # Of each its right side, which a letter and a cover have in common
+        return [t.row * SHELF + max(0, min(SHELF - 2, SHELF / 4 - 1 + (
+                t.box[0] + t.box[2]) / pitch + (1 - REST) / 2))
+                for t in self.__tiles]
+
+    @property
+    def is_shelved(self):
+        """
+            True if each letter has a row of its own
+            @return bool
+        """
+        return self.__shelved
+
+    @property
+    def in_sight(self):
+        """
+            Which pictures can be seen
+            @return [int]
+        """
+        return [i for (i, t) in enumerate(self.__tiles) if t.box and
+                self.__in_sight(t) and t.box[0] < self.__width and
+                t.box[0] + t.box[2] > 0]
 
     @property
     def wanted_pitch(self):
@@ -320,6 +484,12 @@ class WallCanvas(Gtk.DrawingArea):
         if not self.__width:
             return
         across = max(4, round(self.__width / self.__wanted_pitch))
+        if self.__whole:
+            across = max(4, ceil(self.__width / WHOLE_PITCH))
+            while self.__width / across > LEAST_PITCH and ceil(
+                    len(self.__tiles) / across) * self.__width / across >\
+                    self.get_allocated_height():
+                across += 1
         if across != self.__across:
             moving = False
         self.__across = across
@@ -370,10 +540,20 @@ class WallCanvas(Gtk.DrawingArea):
                 row += 1
             take(opened, column, row)
         (column, row) = (0, 0)
+        thin = pitch * REST * THIN
+        if self.__shelved:
+            places = self.__shelve(pitch, gap, thin)
         for tile in self.__tiles:
+            if self.__shelved:
+                break
+            tile.shelf = None
             if tile is opened:
                 continue
-            while (column, row) in taken:
+            # No strip hangs at a row's end, away from its covers. A square
+            # hangs anywhere: a hole beside it would look like a mistake
+            narrow = tile.kind == "mark" and not self.__whole and\
+                not self.square
+            while (column, row) in taken or narrow and column == across - 1:
                 column += 1
                 if column >= across:
                     (column, row) = (0, row + 1)
@@ -389,6 +569,16 @@ class WallCanvas(Gtk.DrawingArea):
             (columns, rows) = tile.span
             box = (column * pitch + gap / 2, row * pitch + gap / 2,
                    columns * pitch - gap, rows * pitch - gap)
+            if self.__shelved:
+                # column is px here; an opened one takes no more than the
+                # room beside the letter
+                box = (column, box[1], thin if tile.kind == "mark" else
+                       min(box[2], self.__width - thin - 2 * gap), box[3])
+            elif tile.kind == "mark" and not self.__whole and\
+                    not self.square:
+                # As narrow as on a shelf, beside its first cover; the rest
+                # of the place is left to the ground
+                box = (box[0] + box[2] - thin, box[1], thin, box[3])
             if moving and tile.box is not None and tile.box != box:
                 stays = tile.row == row or tile is opened or\
                     tile.box[2] != box[2]
@@ -410,6 +600,36 @@ class WallCanvas(Gtk.DrawingArea):
             self.__start_ticking()
         self.__set_sizes()
         self.queue_draw()
+
+    def __shelve(self, pitch, gap, thin):
+        """
+            A row for each mark, its covers beside it as far as they go
+            @param pitch as float
+            @param gap as float
+            @param thin as float => how wide a mark is
+            @return [(Tile, float, int)] => tile, px from the left, row
+        """
+        places = []
+        (shelf, row, x, high) = (None, -1, 0, 1)
+        for tile in self.__tiles:
+            tile.span = (1, 1)
+            if tile.kind == "mark":
+                row += high if shelf is not None else 1
+                (shelf, x, high) = (tile, gap * 1.5 + thin, 1)
+                tile.shelf = tile
+                places.append((tile, gap / 2, row))
+                continue
+            tile.shelf = shelf
+            if tile is self.__opened:
+                count = len(tile.rows)
+                tile.span = (2, 2) if count == 1 else (4, 2)\
+                    if count <= 8 else (4, 3)
+                high = tile.span[1]
+                shelf.span = (1, high)
+            places.append((tile, x - self.__shifts.get(shelf.name, 0), row))
+            x += min(tile.span[0] * pitch, self.__width - thin - gap)
+            self.__ends[shelf.name] = x
+        return places
 
     def __box(self, tile, time):
         """
@@ -464,6 +684,16 @@ class WallCanvas(Gtk.DrawingArea):
             self.__glide(first - top)
         elif last > top + height:
             self.__glide(last - top - height)
+        if self.__shelved and tile.shelf not in (None, tile):
+            # Its shelf goes along, so that its songs can be seen
+            left = self.__pitch * REST * THIN + 1.5 * gap
+            (first, last) = (tile.box[0] - left,
+                             tile.box[0] + tile.box[2] + gap / 2 -
+                             self.__width)
+            if last > 0:
+                self.slide(tile.shelf, min(last, first))
+            elif first < 0:
+                self.slide(tile.shelf, first)
 
 #######################
 # PRIVATE: MOVEMENT   #
@@ -514,6 +744,16 @@ class WallCanvas(Gtk.DrawingArea):
                 self.__moving_until = 0
             else:
                 busy = True
+        for (name, wanted) in list(self.__slides.items()):
+            shift = self.__shifts.get(name, 0)
+            step = wanted - shift
+            if abs(step) < 0.5:
+                del self.__slides[name]
+                self.__late.pop(name, None)
+            else:
+                step *= 1 - exp(-passed / self.__late.get(name, 55))
+                busy = True
+            self.__shift(name, step)
         if self.__wanted is not None:
             value = self.adjustment.get_value()
             left = self.__wanted - value
@@ -565,30 +805,72 @@ class WallCanvas(Gtk.DrawingArea):
         scale = self.get_scale_factor()
         top = round(self.adjustment.get_value() * scale) / scale
         height = self.get_allocated_height()
-        cr.set_source_rgb(*rgb(GROUND))
-        cr.paint()
         if not self.__tiles and not self.__heads:
             write(self, cr, self.__empty, 28, 40, self.__width - 56, 16,
                   TEXT2, lines=4)
             return
         cr.translate(0, -top)
         self.__spots = []
+        if len(self.__seen_marks) > 600:
+            self.__seen_marks.clear()
         (last, first) = (int((top + height) / self.__pitch) + 1,
                          int(top / self.__pitch) - 1)
-        late = []
+        (late, marks) = ([], [])
         self.__covers.in_sight = (last - first + 2) * self.__across
         most = max([t.span[1] for t in self.__heads] + [3])
+        cr.save()
+        if self.__shelved:
+            # What runs sideways goes behind its letter
+            gap = self.__pitch * (1 - REST)
+            edge = gap * 0.8 + self.__pitch * REST * THIN
+            cr.rectangle(edge, top, self.__width - edge, height)
+            cr.clip()
         for row in range(max(0, first - most), last + 1):
             for tile in self.__rows.get(row, []):
                 (x, y, w, h) = self.__box(tile, time)
-                if y > top + height + 20 or y + h < top - 20:
+                if y > top + height + 20 or y + h < top - 20 or\
+                        x > self.__width + 20 or x + w < -20:
                     continue
-                if tile is self.__opened or tile.grow > 0:
+                if self.__shelved and tile.kind == "mark":
+                    marks.append(tile)
+                elif tile is self.__opened or tile.grow > 0:
                     late.append(tile)
                 else:
                     self.__draw_tile(cr, tile, time)
         for tile in late:
             self.__draw_tile(cr, tile, time)
+        cr.restore()
+        for tile in marks:
+            self.__draw_tile(cr, tile, time)
+        if self.__shelved and self.__pointer is not None:
+            self.__shelf_under = self.__shelf_at(self.__pointer[1])
+            if self.__shelf_under in marks:
+                self.__draw_arrows(cr, self.__shelf_under)
+
+    def __draw_arrows(self, cr, shelf):
+        """
+            Two buttons on the shelf under the mouse, if there is more of it
+            than can be seen
+            @param cr as cairo.Context
+            @param shelf as Tile => its mark
+        """
+        shift = self.shifts.get(shelf.name, 0)
+        (x, y, w, h) = shelf.box
+        y += self.__pitch * REST / 2
+        for (spot, name, at, is_seen) in (
+                ("back", "backward", 3 * x + w + 24, shift > 1),
+                # Clear of the tool that comes with the mouse
+                ("on", "forward", self.__width - 102, shift < self.__ends.get(
+                    shelf.name, 0) - self.__width - 1)):
+            if not is_seen:
+                continue
+            here = self.__hover is shelf and self.__spot == spot
+            disc(cr, at, y, 24, 1.4 if here else 1.1)
+            cr.set_source_surface(icon(
+                name, 22, TEXT if here else "#c9cdd4",
+                self.get_scale_factor(), self.get_window()), at - 11, y - 11)
+            cr.paint()
+            self.__spots.append((at - 26, y - 26, 52, 52, shelf, spot))
 
     def __draw_tile(self, cr, tile, time):
         """
@@ -605,10 +887,51 @@ class WallCanvas(Gtk.DrawingArea):
             self.__draw_list(cr, tile, box)
         elif tile.kind == "head":
             self.__draw_head(cr, tile, box)
+        elif tile.kind == "mark":
+            self.__draw_mark(cr, tile, box)
         elif tile is self.__opened:
             self.__draw_opened(cr, tile, box)
         else:
             self.__draw_cover(cr, tile, box, alpha)
+
+    def __draw_mark(self, cr, tile, box):
+        """
+            Draw a letter or a month, made of the covers behind it
+            @param cr as cairo.Context
+            @param tile as Tile
+            @param box as (float, float, float, float)
+        """
+        (x, y, w, h) = box
+        scale = self.get_scale_factor()
+        (pw, ph) = (max(4, round(w * scale)), max(4, round(h * scale)))
+        # A few pictures, or many colours; what was seen once is remembered,
+        # so that the letters never push the covers out of the loader's room
+        known = []
+        for key in tile.behind[:needs(self.letters)]:
+            if key not in self.__small:
+                cover = self.__covers.get(key)
+                if cover is None:
+                    continue
+                if len(self.__small) > 1500:
+                    self.__small.clear()
+                self.__small[key] = (as_rgb(cover.color), as_image(cover))
+            known.append(self.__small[key])
+        name = (tile.name, tile.count, pw, ph, self.letters)
+        kept = self.__marks.get(name)
+        # Painted again when more of its covers are known
+        if kept is None or kept[0] < len(known):
+            image = paint(tile.name, tile.count, pw, ph, self.letters,
+                          [c for (c, i) in known], [i for (c, i) in known])
+            # As many as can be seen, and some more: the oldest goes
+            while len(self.__marks) > max(90, 2 * len(self.__seen_marks)):
+                self.__marks.popitem(last=False)
+            kept = self.__marks[name] = (len(known), as_surface(image, scale))
+        self.__marks.move_to_end(name)
+        self.__seen_marks.add(name)
+        cr.set_source_surface(kept[1], round(x * scale) / scale,
+                              round(y * scale) / scale)
+        cr.paint()
+        self.__spots.append((x, y, w, h, tile, "mark"))
 
     def __draw_picture(self, cr, key, x, y, size, big=False, alpha=1,
                        name="", artists=""):
@@ -952,6 +1275,19 @@ class WallCanvas(Gtk.DrawingArea):
                   self.__spot == "all")
             self.__spots.append((x + 8, line - 8, w - 16, 36, tile, "all"))
 
+    def __shift(self, name, step):
+        """
+            Move the covers of one shelf; its letter stays
+            @param name as str => its letter
+            @param step as float => px
+        """
+        self.__shifts[name] = self.__shifts.get(name, 0) + step
+        for tile in self.__tiles:
+            if tile.shelf is not None and tile.shelf is not tile and\
+                    tile.shelf.name == name and tile.box is not None:
+                tile.box = (tile.box[0] - step,) + tile.box[1:]
+        self.queue_draw()
+
     def __find_playing_kept(self):
         """
             The playing picture, found once a drawing at most
@@ -973,9 +1309,13 @@ class WallCanvas(Gtk.DrawingArea):
             @param y as float
             @return (Tile, str)
         """
+        # What slid behind the letters of the shelves can't be touched there
+        behind = self.__shelved and x < self.__pitch * (
+            (1 - REST) * 0.8 + REST * THIN)
         y += self.adjustment.get_value()
         for (sx, sy, w, h, tile, spot) in reversed(self.__spots):
-            if sx <= x < sx + w and sy <= y < sy + h:
+            if sx <= x < sx + w and sy <= y < sy + h and (
+                    not behind or tile.kind == "mark"):
                 return (tile, spot)
         return (None, None)
 
@@ -1003,14 +1343,53 @@ class WallCanvas(Gtk.DrawingArea):
                 self.get_display(), "pointer") if spot not in (
                     None, "opened") else None)
 
+    def __is_pulled(self, event):
+        """
+            With the button held a shelf goes along with the mouse
+            @param event as Gdk.EventMotion
+            @return bool
+        """
+        if self.__pull is None:
+            return False
+        (shelf, x, since, speed, going) = self.__pull
+        if not event.state & Gdk.ModifierType.BUTTON1_MASK:
+            self.__pull = None
+            return False
+        if not going:
+            if abs(event.x - x) < PULL:
+                return False
+            # No click any more, and nothing under the mouse
+            self.__pressed = None
+            self.__slides.pop(shelf.name, None)
+            self.__point(None, None)
+            self.get_window().set_cursor(Gdk.Cursor.new_from_name(
+                self.get_display(), "grabbing"))
+            self.__pull = (shelf, event.x, event.time, 0, True)
+            return True
+        shift = self.__shifts.get(shelf.name, 0)
+        most = max(0, self.__ends.get(shelf.name, 0) - self.__width)
+        step = x - event.x
+        self.__shift(shelf.name, max(0, min(most, shift + step)) - shift)
+        self.__pull = (shelf, event.x, event.time, speed * 0.5 + step / max(
+            1, event.time - since) * 0.5, True)
+        return True
+
     def __on_motion(self, widget, event):
         self.__pointer = (event.x, event.y)
+        if event.type == Gdk.EventType.MOTION_NOTIFY and\
+                self.__is_pulled(event):
+            return
+        if self.__shelved and\
+                self.__shelf_at(event.y) is not self.__shelf_under:
+            self.queue_draw()
         self.__point(*self.__at(event.x, event.y))
 
     def __on_leave(self, widget, event):
         if event.detail != Gdk.NotifyType.INFERIOR:
-            self.__pointer = None
+            self.__pointer = self.__shelf_under = None
             self.__point(None, None)
+            if self.__shelved:
+                self.queue_draw()
 
     def __on_press(self, widget, event):
         self.grab_focus()
@@ -1018,17 +1397,33 @@ class WallCanvas(Gtk.DrawingArea):
             return True
         (tile, spot) = self.__at(event.x, event.y)
         if event.button == 3 and tile is not None:
+            if tile.kind == "mark":
+                return True
             row = None
             if spot and spot.startswith("row"):
                 row = tile.rows[int(spot.split()[1])]
             self.emit("menu", tile, row)
         elif event.button == 1:
             self.__pressed = (tile, spot)
+            shelf = self.__shelf_at(event.y) if self.__shelved else None
+            self.__pull = (shelf, event.x, event.time, 0, False) if\
+                shelf is not None else None
         else:
             return False
         return True
 
     def __on_release(self, widget, event):
+        (pull, self.__pull) = (self.__pull, None)
+        if event.button == 1 and pull is not None and pull[4]:
+            (shelf, x, since, speed, going) = pull
+            if event.time - since < 80 and abs(speed) > 0.1:
+                # Let go while it moves, it runs on by itself
+                self.__late[shelf.name] = 240
+                self.slide(shelf, speed * 240)
+            self.__point(*self.__at(event.x, event.y))
+            if self.__spot is None:
+                self.get_window().set_cursor(None)
+            return True
         if event.button != 1 or self.__pressed is None:
             return False
         (tile, spot) = self.__at(event.x, event.y)
@@ -1042,6 +1437,10 @@ class WallCanvas(Gtk.DrawingArea):
             self.look_inside(tile)
         elif spot == "close":
             self.close_opened()
+        elif spot == "mark":
+            self.emit("mark", tile)
+        elif spot in ("on", "back"):
+            self.slide(tile, self.__width * (0.7 if spot == "on" else -0.7))
         elif spot == "artist":
             self.emit("artist", tile.name)
         elif spot == "all":
@@ -1107,12 +1506,21 @@ class WallCanvas(Gtk.DrawingArea):
                 self.adjustment.get_page_size() == allocation.height:
             return
         opened = self.__opened
-        keep = opened is not None and opened.box is not None and (
-            self.__wanted is not None or self.__in_sight(opened))
+        wanted = self.__wanted
+        # Only higher or lower: every cover keeps its place, and the wall
+        # still goes where it was going
+        stays = allocation.width == self.__width and wanted is not None
+        keep = not stays and opened is not None and\
+            opened.box is not None and (
+                wanted is not None or self.__in_sight(opened))
         self.__width = allocation.width
         self.__wanted = None
         self.__place(False)
-        if keep:
+        if stays:
+            self.__wanted = max(0, min(wanted, self.adjustment.get_upper() -
+                                       self.adjustment.get_page_size()))
+            self.__start_ticking()
+        elif keep:
             # Another size, other places: stay with the opened cover
             self.__bring_in_sight(opened)
             if self.__wanted is not None:
@@ -1133,12 +1541,54 @@ class WallCanvas(Gtk.DrawingArea):
                          int((top + height) / self.__pitch) + 1)
         for row in range(max(0, first), last + 1):
             for tile in self.__rows.get(row, []):
-                if tile.kind != "list" and tile.key == key:
+                if tile.kind != "list" and tile.key == key or\
+                        key in tile.behind:
                     self.__queue_tile(tile)
         for tile in self.__heads:
             if tile.kind == "list" and any(row.key == key for row in
                                            tile.rows[:MOST_ROWS]):
                 self.__queue_tile(tile)
+
+
+def as_rgb(color):
+    """
+        "#4a5568" as numbers
+        @param color as str
+        @return (int, int, int)
+    """
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def as_image(cover, side=72):
+    """
+        A cover as a small picture one can work with
+        @param cover as Cover
+        @param side as int
+        @return Image
+    """
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, side, side)
+    cr = cairo.Context(surface)
+    cr.scale(side / cover.size, side / cover.size)
+    cr.set_source_surface(cover.surface, 0, 0)
+    cr.paint()
+    surface.flush()
+    return Image.frombytes("RGB", (side, side), bytes(surface.get_data()),
+                           "raw", "BGRX", surface.get_stride(), 1)
+
+
+def as_surface(image, scale):
+    """
+        A picture to be drawn at the screen's own fineness
+        @param image as Image
+        @param scale as int
+        @return cairo.Surface
+    """
+    (w, h) = image.size
+    data = bytearray(image.tobytes("raw", "BGRX"))
+    surface = cairo.ImageSurface.create_for_data(
+        data, cairo.FORMAT_RGB24, w, h, w * 4)
+    surface.set_device_scale(scale, scale)
+    return surface
 
 
 def make_list(rows):

@@ -33,7 +33,7 @@ class TracksDatabase:
 
     def add(self, name, uri, duration, tracknumber, discnumber, discname,
             album_id, year, timestamp, popularity, rate, loved, ltime, mtime,
-            mb_track_id, lp_track_id, bpm, storage_type):
+            mb_track_id, lp_track_id, bpm, storage_type, track_id=None):
         """
             Add a new track to database
             @param name as string
@@ -53,17 +53,19 @@ class TracksDatabase:
             @param mb_track_id as str
             @param lp_track_id as str
             @param bpm as double
+            @param track_id as int/None => a song read again keeps its number
             @return inserted rowid as int
             @warning: commit needed
         """
         with SqlCursor(self.__db, True) as sql:
             result = sql.execute(
-                "INSERT INTO tracks (name, uri, duration, tracknumber,\
+                "INSERT INTO tracks (id, name, uri, duration, tracknumber,\
                 discnumber, discname, album_id,\
                 year, timestamp, popularity, rate, loved,\
                 ltime, mtime, mb_track_id, lp_track_id, bpm, storage_type)\
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (name, uri, duration, tracknumber, discnumber,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,\
+                ?)",
+                (track_id, name, uri, duration, tracknumber, discnumber,
                  discname, album_id, year, timestamp, popularity,
                  rate, loved, ltime, mtime, mb_track_id, lp_track_id,
                  bpm, storage_type))
@@ -143,21 +145,61 @@ class TracksDatabase:
                 return v[0]
             return None
 
-    def get_id_by_basename_duration(self, basename, duration):
+    def get_known(self, track_id):
         """
-            Get track id by basename
-            @param basename as str
-            @param duration as int
-            @return track_id as int
+            What there is to keep when a song is read again or leaves
+            @param track_id as int
+            @return (str, int, str, int, tuple)/None => uri, ms, lp_track_id,
+                    album_id, see Stats
         """
         with SqlCursor(self.__db) as sql:
-            result = sql.execute("SELECT rowid FROM tracks\
-                                  WHERE uri like ? AND duration=?",
-                                 ("%" + basename, duration))
-            v = result.fetchone()
-            if v is not None:
-                return v[0]
-            return None
+            v = sql.execute("SELECT t.uri, t.duration, t.lp_track_id,\
+                             t.album_id, t.popularity, t.rate, t.ltime,\
+                             t.mtime, t.loved, a.loved, a.popularity, a.rate\
+                             FROM tracks AS t LEFT JOIN albums AS a\
+                             ON a.rowid=t.album_id WHERE t.rowid=?",
+                            (track_id,)).fetchone()
+            return None if v is None else v[:4] + (
+                tuple(n or 0 for n in v[4:]),)
+
+    def get_addresses(self):
+        """
+            Every song of the collection, to find those that moved
+            @return [(int, str, int, str)] => id, uri, ms, lp_track_id
+        """
+        with SqlCursor(self.__db) as sql:
+            return list(sql.execute("SELECT rowid, uri, duration, lp_track_id\
+                                     FROM tracks WHERE storage_type & ?",
+                                    (StorageType.COLLECTION,)))
+
+    def get_heir(self, track_id, lp_track_id, duration):
+        """
+            The same song somewhere else, that nobody has touched yet
+            @param track_id as int => the one that leaves
+            @param lp_track_id as str
+            @param duration as int => ms
+            @return (int, str)/None => id, uri
+        """
+        with SqlCursor(self.__db) as sql:
+            found = list(sql.execute(
+                "SELECT rowid, uri FROM tracks WHERE lp_track_id=?\
+                 AND rowid!=? AND abs(duration-?) < 1000 AND popularity=0\
+                 AND rate=0 AND NOT loved & ? AND storage_type & ?",
+                (lp_track_id, track_id, duration, LovedFlags.LOVED,
+                 StorageType.COLLECTION)))
+            return found[0] if len(found) == 1 else None
+
+    def inherit(self, track_id, stats):
+        """
+            Give a song what another one had
+            @param track_id as int
+            @param stats as Stats
+        """
+        with SqlCursor(self.__db, True) as sql:
+            sql.execute("UPDATE tracks SET popularity=?, rate=?, ltime=?,\
+                         loved=? WHERE rowid=?",
+                        (stats.popularity, stats.rate, stats.ltime,
+                         stats.loved, track_id))
 
     def get_name(self, track_id):
         """

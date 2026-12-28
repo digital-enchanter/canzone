@@ -12,7 +12,7 @@
 
 from gi.repository import Gdk, GLib, GObject, Gtk
 
-from math import exp
+from math import exp, pi
 from time import localtime, strftime, time
 
 import cairo
@@ -20,8 +20,10 @@ import cairo
 from lollypop.define import App
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
+from lollypop.wall_moments import flicked_to, held_at, moment_at
 from lollypop.wall_theme import (
-    LINE, TEXT, TEXT2, ease, ms, now, rgb, rounded, tone, wheel, write)
+    LINE, TEXT, TEXT2, ease, icon, ms, now, rgb, rounded, tone, wheel, wide,
+    write)
 
 TALL = 58         # the songs
 RULER = 22        # the minutes below them
@@ -30,7 +32,12 @@ AHEAD = 1200      # the width of the window is twenty minutes
 JUMP_MS = 260
 MOST = 60
 SWIPE = 6         # a press that moves this far is a swipe, not a click
+NEAR = 11         # so far from the white mark is still on it
 HOME = 20         # seconds alone before the line goes back to what plays
+BUTTON = 17       # half the button that stands on the mark in the middle
+BESIDE = 25       # so much room the words give it
+HOLDS = 9         # px: so near a song's beginning holds on to the mark
+GLIDE_MS = 380    # a flick runs on to where it ends
 
 
 class Piece:
@@ -52,7 +59,11 @@ class Line(Gtk.DrawingArea):
     """
         What played, what plays and everything that follows, drawn to scale.
         The song that plays starts at the left edge and a white mark travels
-        through it. The arrows at both ends, a swipe or the wheel show more
+        through it; a click on the mark stops and plays. The arrows at both
+        ends, a swipe or the wheel show more.
+        Or, if somebody likes it better, the mark stays in the middle with
+        its button on it, and the songs go by under it: pulled, the line
+        itself chooses the moment, as on the phone
     """
     __gsignals__ = {
         "pointed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
@@ -60,6 +71,8 @@ class Line(Gtk.DrawingArea):
         "again": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
         # Other songs lie on it now
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # A right click on a song
+        "menu": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
     }
 
     def __init__(self, covers, library, past):
@@ -97,6 +110,22 @@ class Line(Gtk.DrawingArea):
         self.__tick_id = None
         self.__rebuild_id = None
         self.__home_id = None
+        # The moment somebody pulls under the mark, in seconds from the
+        # beginning of what plays; the raw place of the hand; and the glide
+        # after a flick
+        self.__choosing = None
+        self.__raw = 0
+        self.__slide = None
+        # Where the player was told to go a moment ago
+        self.__aimed = None
+        settings = App().settings
+        self.__centred = settings.get_value("line-centred").get_boolean()
+
+        def on_centred(settings, key):
+            self.__centred = settings.get_value(key).get_boolean()
+            self.__look = self.__look_to = 0
+            self.queue_draw()
+        settings.connect("changed::line-centred", on_centred)
         self.source = ""
         self.set_size_request(-1, TALL + RULER)
         self.add_events(Gdk.EventMask.POINTER_MOTION_MASK |
@@ -164,6 +193,14 @@ class Line(Gtk.DrawingArea):
         return self.__before
 
     @property
+    def is_centred(self):
+        """
+            True if the mark stays in the middle
+            @return bool
+        """
+        return self.__centred
+
+    @property
     def looks_away(self):
         """
             True if the line doesn't show what plays at its place
@@ -212,10 +249,13 @@ class Line(Gtk.DrawingArea):
 
     def __pan(self, seconds):
         """
-            In a very long song the line moves on under the mark
+            In a very long song the line moves on under the mark; and always
+            if the mark stays in the middle
             @param seconds as float
             @return float
         """
+        if self.__centred:
+            return seconds * self.__scale - self.__room / 2
         return max(0, seconds * self.__scale - self.__room * 0.7)
 
     @property
@@ -284,11 +324,14 @@ class Line(Gtk.DrawingArea):
         self.__before = before
         self.__keys = {p.row.key for p in before + pieces
                        if p.row is not None}
-        if moved:
-            self.__look -= moved * self.__scale - self.__pan(self.__shown)
-            self.__look_to = self.__look if self.__is_browsing() else 0
-            self.__shown = 0
         self.__sync(not moved)
+        if moved:
+            at = self.__now_at()
+            self.__look += self.__pan(self.__shown) - self.__pan(at) -\
+                moved * self.__scale
+            self.__look_to = self.__look if self.__is_browsing() else 0
+            self.__shown = at
+        self.__choosing = self.__slide = None
         self.__glide(self.__look_to)
         self.emit("changed")
         return False
@@ -342,6 +385,8 @@ class Line(Gtk.DrawingArea):
 
     __chose = False
     __seen = None
+    __last_x = 0
+    __pulled_at = 0
 
 #######################
 # PRIVATE: MOVEMENT   #
@@ -355,6 +400,13 @@ class Line(Gtk.DrawingArea):
             position = max(0, App().player.position / 1000)
         except Exception:
             position = 0
+        if self.__aimed is not None:
+            # Just sent there, the player still says where it was
+            (aimed, since) = self.__aimed
+            if now() - since < 600:
+                position = aimed
+            else:
+                self.__aimed = None
         if self.__pieces and position > self.__pieces[0].seconds + 2:
             position = 0
         self.__position = (position, now())
@@ -388,7 +440,7 @@ class Line(Gtk.DrawingArea):
             Keep the mark moving
         """
         if self.__tick_id is None and (
-                self.__jump or self.__arrow or
+                self.__jump or self.__arrow or self.__slide or
                 abs(self.__look_to - self.__look) > 0.3):
             self.__last_tick = now()
             self.__tick_id = self.add_tick_callback(self.__on_tick)
@@ -412,6 +464,13 @@ class Line(Gtk.DrawingArea):
             (first, last) = self.__limits
             self.__look_to = max(first, min(
                 last, self.__look_to + self.__arrow * passed * 1.4))
+        if self.__slide is not None:
+            (start, to, since) = self.__slide
+            part = min(1, (time - since) / GLIDE_MS)
+            self.__choosing = start + (to - start) * ease(part)
+            if part == 1:
+                self.__slide = None
+                self.__choose(to)
         left = self.__look_to - self.__look
         if abs(left) < 0.3:
             self.__look = self.__look_to
@@ -419,7 +478,7 @@ class Line(Gtk.DrawingArea):
             self.__look += left * (1 - exp(-passed / 70))
         self.queue_draw()
         if self.__jump is None and not self.__arrow and\
-                self.__look == self.__look_to:
+                self.__slide is None and self.__look == self.__look_to:
             self.__tick_id = None
             return False
         return True
@@ -465,7 +524,8 @@ class Line(Gtk.DrawingArea):
             @param cr as cairo.Context
         """
         width = self.get_allocated_width()
-        cr.set_source_rgb(*rgb(LINE))
+        # A little darker than the window's ground, whatever that is
+        cr.set_source_rgba(0, 0, 0, 0.36)
         cr.paint()
         if not self.__pieces:
             write(self, cr, "Click a cover: its songs lie down here in "
@@ -477,32 +537,66 @@ class Line(Gtk.DrawingArea):
         if self.__jump is not None:
             (start, since) = self.__jump
             at = start + (at - start) * ease((time - since) / JUMP_MS)
+        if self.__choosing is not None:
+            at = self.__choosing
         self.__shown = at
         scale = self.__scale
         left = self.__left = EDGE - self.__pan(at) - self.__look
+        # The song under the mark: another one only while somebody chooses
+        found = moment_at(at, self.__line()) if self.__choosing is not None\
+            else None
+        under = found[0] if found is not None else self.__pieces[0]
         for piece in reversed(self.__before):
             (x, w) = (left + piece.x * scale, piece.seconds * scale)
             if x + w < 0:
                 break
             if x < width:
-                self.__draw_piece(cr, piece, x, w, -1, at)
+                self.__draw_piece(cr, piece, x, w, -1, at, under)
         for (i, piece) in enumerate(self.__pieces):
             (x, w) = (left + piece.x * scale, piece.seconds * scale)
             if x + w < 0:
                 continue
             if x > width:
                 break
-            self.__draw_piece(cr, piece, x, w, i, at)
+            self.__draw_piece(cr, piece, x, w, i, at, under)
         last = self.__pieces[-1]
         x = left + (last.x + last.seconds) * scale
         if x < width and self.__end:
             write(self, cr, self.__end, x + 14, 20, width - x - 20, 14,
                   TEXT2)
-        self.__draw_ruler(cr, left + at * scale, at, width)
-        self.__draw_pointer(cr, width)
+        self.__draw_ruler(cr, left + at * scale, at, width, under)
         self.__draw_arrows(cr, width)
+        if self.__centred:
+            self.__draw_button(cr, self.mark)
+        self.__draw_pointer(cr, width)
 
-    def __draw_piece(self, cr, piece, x, w, i, at):
+    def __line(self):
+        """
+            What can be pulled under the mark
+            @return [Piece]
+        """
+        return self.__before + self.__pieces
+
+    def __draw_button(self, cr, x):
+        """
+            Play or pause, on the mark that stays in the middle: there
+            everybody looks, and it says how it is
+            @param cr as cairo.Context
+            @param x as float
+        """
+        y = TALL / 2
+        for (r, color) in ((BUTTON + 2.5, (0, 0, 0, 0.45)),
+                           (BUTTON, (0.93, 0.94, 0.95, 1))):
+            cr.new_sub_path()
+            cr.arc(x, y, r, 0, 2 * pi)
+            cr.set_source_rgba(*color)
+            cr.fill()
+        cr.set_source_surface(icon(
+            "pause" if App().player.is_playing else "play", 20, "#111111",
+            self.get_scale_factor(), self.get_window()), x - 10, y - 10)
+        cr.paint()
+
+    def __draw_piece(self, cr, piece, x, w, i, at, under):
         """
             Draw a song
             @param cr as cairo.Context
@@ -511,23 +605,27 @@ class Line(Gtk.DrawingArea):
             @param w as float
             @param i as int => 0 plays, -1 played before
             @param at as float => the mark, in seconds
+            @param under as Piece => the song under the mark
         """
+        number = i
+        # Whoever chooses sees the song under the mark as the one that plays
+        i = 0 if piece is under else -1 if piece.x < under.x else max(1, i)
         row = piece.row
         cover = self.__covers.get(row.key) if row is not None else None
         color = cover.color if cover is not None else "#4a5568"
-        wide = w - (3 if i < 0 or i + 1 < len(self.__pieces) and
-                    self.__pieces[i + 1].first else 1)
+        long = w - (3 if number < 0 or number + 1 < len(self.__pieces) and
+                    self.__pieces[number + 1].first else 1)
         lit = 0.05 if row is not None and self.__lit and\
             row.album_id == self.__lit else 0
         cr.save()
-        cr.rectangle(x, 0, max(1, wide), TALL)
+        cr.rectangle(x, 0, max(1, long), TALL)
         cr.clip()
         light = 0.27 if i == 0 else 0.135 if i < 0 else 0.21
         cr.set_source_rgb(*tone(color, light + lit, 0.36 if i >= 0
                                 else 0.24))
         cr.paint()
         if i == 0:
-            played = at * self.__scale
+            played = (at - piece.x) * self.__scale
             cr.rectangle(x, 0, played, TALL)
             cr.set_source_rgb(*tone(color, 0.44, 0.4))
             cr.fill()
@@ -535,7 +633,7 @@ class Line(Gtk.DrawingArea):
             cr.set_source_rgb(1, 1, 1)
             cr.fill()
         inner = x + 9
-        if cover is not None and wide > 120 and (piece.first or i == 0):
+        if cover is not None and long > 120 and (piece.first or i == 0):
             size = cover.thumb_size
             cr.save()
             cr.translate(x + 7, 7)
@@ -544,28 +642,51 @@ class Line(Gtk.DrawingArea):
             cr.paint_with_alpha(0.55 if i < 0 else 1)
             cr.restore()
             inner = x + 60
-        if wide > 40:
+        if long > 40:
             name = row.name if row is not None else piece.track.name
-            under = (row.artists if row is not None else "")\
+            below = (row.artists if row is not None else "")\
                 if piece.first or i == 0 else ms(piece.seconds * 1000)
-            room = x + wide - inner - 6
+            if self.__centred:
+                # The words stay in sight while their song is
+                inner = max(inner, EDGE + 9)
+            room = x + long - inner - 6
+            mark = self.mark
+            if self.__centred and mark + BESIDE > inner and\
+                    mark - BESIDE < x + long:
+                # The button would lie on them: they stand behind it, and
+                # once it has gone by, in their place before it
+                words = max(wide(self, name, 14, i == 0),
+                            wide(self, below, 12.5))
+                before = mark - BESIDE - inner
+                behind = x + long - 6 - mark - BESIDE
+                if words > before:
+                    if behind >= min(words, before):
+                        (inner, room) = (mark + BESIDE, behind)
+                    else:
+                        room = before
             write(self, cr, name, inner, 11, room, 14,
                   "#ffffff" if i == 0 else TEXT if i > 0 else "#b4b9c2",
                   i == 0)
-            write(self, cr, under, inner, 31, room, 12.5,
+            write(self, cr, below, inner, 31, room, 12.5,
                   "#f1f3f5" if i == 0 else "#c6cad1" if i > 0
                   else "#8f95a0")
         cr.restore()
 
-    def __draw_ruler(self, cr, mark, at, width):
+    def __draw_ruler(self, cr, mark, at, width, under):
         """
             Draw the minutes from now on, and when the songs before played
             @param cr as cairo.Context
             @param mark as float
             @param at as float
             @param width as float
+            @param under as Piece => the song under the mark
         """
         total = self.__pieces[-1].x + self.__pieces[-1].seconds
+        # On a sheet of its own: what the mark's time covers is wiped there
+        cr.save()
+        cr.rectangle(0, TALL, width, RULER)
+        cr.clip()
+        cr.push_group()
         minutes = 5
         while minutes * 60 < total + 600 and minutes <= 240:
             x = mark + minutes * 60 * self.__scale
@@ -588,15 +709,19 @@ class Line(Gtk.DrawingArea):
                 write(self, cr, clock(piece.at), x + 9, TALL + 3, w - 14, 12,
                       "#8a909b")
         if -2 < mark < width:
-            label = "%s of %s" % (ms(at * 1000),
-                                  ms(self.__pieces[0].seconds * 1000))
+            label = "%s of %s" % (ms(max(0, at - under.x) * 1000),
+                                  ms(under.seconds * 1000))
             cr.rectangle(mark, TALL, 96, RULER)
-            cr.set_source_rgb(*rgb(LINE))
+            cr.set_operator(cairo.OPERATOR_CLEAR)
             cr.fill()
+            cr.set_operator(cairo.OPERATOR_OVER)
             cr.rectangle(mark - 1, TALL, 2, RULER)
             cr.set_source_rgb(1, 1, 1)
             cr.fill()
             write(self, cr, label, mark + 8, TALL + 3, 110, 12, "#ffffff")
+        cr.pop_group_to_source()
+        cr.paint()
+        cr.restore()
 
     def __draw_pointer(self, cr, width):
         """
@@ -611,24 +736,45 @@ class Line(Gtk.DrawingArea):
         if found is None:
             return
         (piece, seconds) = found
-        cr.rectangle(self.__pointer, 0, 1, TALL)
-        cr.set_source_rgba(1, 1, 1, 0.75)
-        cr.fill()
-        if piece is self.__pieces[0]:
+        is_mark = self.__is_mark(self.__pointer)
+        if is_mark and not self.__centred:
+            # The mark is a button: it shows which
+            (x, y) = (self.mark, TALL / 2)
+            cr.new_sub_path()
+            cr.arc(x, y, 14, 0, 2 * pi)
+            cr.set_source_rgb(1, 1, 1)
+            cr.fill()
+            cr.set_source_surface(icon(
+                "pause" if App().player.is_playing else "play", 16,
+                "#111111", self.get_scale_factor(), self.get_window()),
+                x - 8, y - 8)
+            cr.paint()
+        elif not is_mark:
+            cr.rectangle(self.__pointer, 0, 1, TALL)
+            cr.set_source_rgba(1, 1, 1, 0.75)
+            cr.fill()
+        if is_mark:
+            label = "Pause" if App().player.is_playing else "Play"
+        elif piece is self.__pieces[0]:
             label = "Go to %s" % ms(seconds * 1000)
         else:
             name = piece.row.name if piece.row is not None else\
                 piece.track.name
-            label = "Play \u201c%s\u201d%s, %s" % (
+            start = self.__start_of(piece, seconds)
+            label = "Play \u201c%s\u201d%s%s" % (
                 name, " again" if piece.at else "",
-                ms(piece.seconds * 1000))
+                " from %s" % ms(start * 1000) if start else
+                ", %s" % ms(piece.seconds * 1000))
         layout = self.create_pango_layout(label)
-        wide = min(420, layout.get_pixel_size()[0] + 14)
-        x = max(EDGE, min(self.__pointer + 6, width - wide - EDGE))
-        cr.rectangle(x, TALL + 1, wide, RULER - 3)
+        long = min(420, layout.get_pixel_size()[0] + 14)
+        if is_mark:
+            # The time that stands there is covered whole
+            long = 104
+        x = max(EDGE, min(self.__pointer + 6, width - long - EDGE))
+        cr.rectangle(x, TALL + 1, long, RULER - 3)
         cr.set_source_rgb(*rgb("#e9ebee"))
         cr.fill()
-        write(self, cr, label, x + 7, TALL + 3, wide - 12, 12, "#111111")
+        write(self, cr, label, x + 7, TALL + 3, long - 12, 12, "#111111")
 
     def __draw_arrows(self, cr, width):
         """
@@ -640,18 +786,21 @@ class Line(Gtk.DrawingArea):
             else None
         home = self.__home(width)
         for (side, x, more) in self.__sides(width):
+            if not more and (home is None or (home[0] < width / 2) != (
+                    side < 0)):
+                continue
             # Darker to the edge; under the way home it stays dark for longer
-            wide = EDGE + 34 if home is None or (home[0] < width / 2) != (
+            far = EDGE + 34 if home is None or (home[0] < width / 2) != (
                 side < 0) else EDGE + 190
             pattern = cairo.LinearGradient(*(
-                (0, 0, wide, 0) if side < 0 else
-                (width, 0, width - wide, 0)))
+                (0, 0, far, 0) if side < 0 else
+                (width, 0, width - far, 0)))
             ground = rgb(LINE)
             pattern.add_color_stop_rgba(0, *ground, 0.96)
-            pattern.add_color_stop_rgba(0.45 if wide < 100 else 0.66,
+            pattern.add_color_stop_rgba(0.45 if far < 100 else 0.66,
                                         *ground, 0.82)
             pattern.add_color_stop_rgba(1, *ground, 0)
-            cr.rectangle(0 if side < 0 else width - wide, 0, wide, TALL)
+            cr.rectangle(0 if side < 0 else width - far, 0, far, TALL)
             cr.set_source(pattern)
             cr.fill()
             if not more:
@@ -734,24 +883,81 @@ class Line(Gtk.DrawingArea):
                 return (piece, seconds - piece.x)
         return None
 
+    def __is_mark(self, x):
+        """
+            Is that on the white mark? To go there would change nothing
+            @param x as float
+            @return bool
+        """
+        return bool(self.__pieces) and not self.__holding and\
+            abs(x - self.mark) < (BUTTON + 2 if self.__centred else NEAR)
+
+    def __start_of(self, piece, seconds):
+        """
+            From where a click plays another song: from that place, or from
+            the beginning if the click was near it, on its small cover say
+            @param piece as Piece
+            @param seconds as float
+            @return float => seconds
+        """
+        long = piece.seconds * self.__scale
+        near = 56 if piece.first and long > 120 else 24
+        return 0 if seconds * self.__scale < min(near, long / 3) else seconds
+
     def __go(self, x):
         """
             Do what a click there asks for
             @param x as float
         """
         found = self.__under(x)
-        if found is None:
-            return
-        (piece, seconds) = found
+        if found is not None:
+            (piece, seconds) = found
+            self.__go_to(piece, seconds if piece is self.__pieces[0] else
+                         self.__start_of(piece, seconds))
+
+    def __go_to(self, piece, seconds):
+        """
+            Play a song from there
+            @param piece as Piece
+            @param seconds as float
+        """
         self.__chose = True
         GLib.timeout_add(700, self.__forget_choice)
         if piece is self.__pieces[0]:
             App().player.seek(int(seconds * 1000))
-        elif piece.at:
-            self.emit("again", piece.track)
         else:
-            App().player.load(piece.track)
+            if piece.at:
+                self.emit("again", piece.track)
+            else:
+                App().player.load(piece.track)
+            if seconds:
+                App().player.seek_loaded(int(seconds * 1000))
         self.__stay()
+
+    def __choose(self, x):
+        """
+            The line was let go: play what lies under the mark
+            @param x as float => seconds from the beginning of what plays
+        """
+        found = moment_at(x, self.__line())
+        if found is None:
+            self.__choosing = None
+            return
+        (piece, seconds) = found
+        self.__shown = x
+
+        def forget():
+            # Another song would have come by now
+            if self.__choosing == x:
+                self.__choosing = None
+                self.queue_draw()
+            return False
+        GLib.timeout_add(1500, forget)
+        # A song's beginning is its beginning, not a hair after it
+        self.__go_to(piece, seconds if seconds > 0.3 else 0)
+        if piece is self.__pieces[0]:
+            self.__choosing = None
+        self.queue_draw()
 
     def __forget_choice(self):
         self.__chose = False
@@ -765,8 +971,25 @@ class Line(Gtk.DrawingArea):
             (x, look, since, spot, on_now) = self.__press
             if spot is None and not self.__swiping and not self.__holding\
                     and abs(event.x - x) > SWIPE:
-                self.__holding = on_now
-                self.__swiping = not on_now
+                self.__holding = on_now and not self.__centred
+                self.__swiping = not self.__holding
+                if self.__centred:
+                    self.__raw = self.__now_at() + look / self.__scale
+                    self.__look = self.__look_to = 0
+            if self.__swiping and self.__centred:
+                before = self.__raw
+                self.__raw = self.__raw - (event.x - self.__last_x) /\
+                    self.__scale
+                line = self.__line()
+                self.__choosing = held_at(self.__raw, line,
+                                          HOLDS / self.__scale)
+                self.__speed = self.__speed * 0.6 + (
+                    self.__raw - before) * self.__scale * 0.4
+                self.__last_x = event.x
+                self.__pulled_at = now()
+                self.__set_cursor("grabbing")
+                self.queue_draw()
+                return
             if self.__swiping:
                 (first, last) = self.__limits
                 before = self.__look
@@ -802,8 +1025,20 @@ class Line(Gtk.DrawingArea):
         self.queue_draw()
 
     def __on_press(self, widget, event):
-        if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
+        if event.type != Gdk.EventType.BUTTON_PRESS:
             return False
+        if event.button == 3:
+            found = self.__under(event.x)
+            if found is not None and self.__spot(event.x) is None and\
+                    found[0].row is not None:
+                self.emit("menu", found[0].row)
+            return True
+        if event.button != 1:
+            return False
+        if self.__slide is not None:
+            # A hand that stops the running line wants what lies there now
+            self.__slide = None
+        self.__last_x = event.x
         spot = self.__spot(event.x) if event.y < TALL + 4 else None
         found = self.__under(event.x)
         on_now = found is not None and found[0] is self.__pieces[0] and\
@@ -822,14 +1057,35 @@ class Line(Gtk.DrawingArea):
             return True
         (press, self.__press) = (self.__press, None)
         (swiped, self.__swiping) = (self.__swiping, False)
+        is_mark = self.__is_mark(event.x)
         self.__holding = False
         self.__arrow = 0
-        if swiped:
+        if self.__choosing is not None and not swiped:
+            self.__choose(self.__choosing)
+        elif swiped and self.__centred:
+            # Pulled slowly it stays where it was let go; flicked it runs on,
+            # into another song only to a beginning
+            self.__set_cursor(None)
+            to = self.__choosing
+            # A hand that rests before it lets go doesn't flick
+            if abs(self.__speed) > 5 and now() - self.__pulled_at < 90:
+                to = flicked_to(self.__raw, self.__raw + self.__speed * 9 /
+                                self.__scale, self.__line(),
+                                14 / self.__scale)
+            if abs(to - self.__choosing) * self.__scale < 1:
+                self.__choose(to)
+            else:
+                self.__slide = (self.__choosing, to, now())
+                self.__move()
+        elif swiped:
             # What was swiped goes on a little by itself
             self.__glide(self.__look + self.__speed * 9)
             self.__set_cursor(None)
         elif press[3] == "home":
             self.__glide(0)
+        elif press[3] is None and is_mark:
+            App().player.play_pause()
+            self.__stay()
         elif press[3] is None:
             self.__go(event.x)
         return True
@@ -858,7 +1114,9 @@ class Line(Gtk.DrawingArea):
             @param position as int (ms)
         """
         self.__position = (position / 1000, now())
-        self.__jump = (self.__shown, now())
+        self.__aimed = self.__position
+        self.__jump = (self.__shown, now()) if self.__choosing is None and\
+            0 <= self.__shown else None
         self.__move()
 
     def __on_status_changed(self, player):

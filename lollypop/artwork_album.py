@@ -12,7 +12,6 @@
 
 from gi.repository import Gio, GdkPixbuf, GLib, Gst
 
-from random import choice
 from gettext import gettext as _
 from time import time
 
@@ -262,7 +261,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                     album.storage_type & (StorageType.COLLECTION |
                                           StorageType.EXTERNAL):
                 try:
-                    track = choice(album.tracks)
+                    track = album.tracks[0]
                     pixbuf = self.__get_pixbuf_from_tags(track.uri)
                 except Exception as e:
                     Logger.error("AlbumArtwork::get(): %s", e)
@@ -510,9 +509,12 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                     (exist, sample) = info.get_tags().get_sample_index(
                         "preview-image", 0)
             if exist:
-                (exist, mapflags) = sample.get_buffer().map(Gst.MapFlags.READ)
+                buffer = sample.get_buffer()
+                (exist, mapflags) = buffer.map(Gst.MapFlags.READ)
             if exist:
                 bytes = GLib.Bytes.new(mapflags.data)
+                # Mapped it would stay in memory for good
+                buffer.unmap(mapflags)
                 stream = Gio.MemoryInputStream.new_from_bytes(bytes)
                 pixbuf = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
                 stream.close()

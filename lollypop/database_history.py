@@ -12,15 +12,22 @@
 
 from gi.repository import GLib
 
+from collections import namedtuple
 import sqlite3
 from threading import Lock
 
 from lollypop.sqlcursor import SqlCursor
 
 
+# What somebody did with a song and its record
+Stats = namedtuple("Stats", "popularity rate ltime mtime loved album_loved "
+                            "album_popularity album_rate")
+
+
 class History:
     """
-        History manager, allow Lollypop to restore stats when a file is moved
+        What is known of songs that left the library: stars, plays, dates.
+        They get it back when they return
     """
     __LOCAL_PATH = GLib.get_user_data_dir() + "/canzone"
     __DB_PATH = "%s/history.db" % __LOCAL_PATH
@@ -38,7 +45,9 @@ class History:
                             loved INT NOT NULL,
                             album_loved INT NOT NULL,
                             album_synced INT NOT NULL,
-                            album_popularity INT NOT NULL)"""
+                            album_popularity INT NOT NULL,
+                            uri TEXT NOT NULL DEFAULT '',
+                            lp_track_id TEXT NOT NULL DEFAULT '')"""
 
     def __init__(self):
         """
@@ -52,6 +61,20 @@ class History:
         except:
             pass
         with SqlCursor(self, True) as sql:
+            # Since Canzone 1.1 a song is known by its address first. A name
+            # and a length aren't enough: "01 - Intro" is many songs
+            there = [row[1] for row in
+                     sql.execute("PRAGMA table_info(history)")]
+            for column in ("uri", "lp_track_id"):
+                if column not in there:
+                    sql.execute("ALTER TABLE history ADD COLUMN\
+                                 %s TEXT NOT NULL DEFAULT ''" % column)
+            for (index, columns) in (("history_uri", "uri"),
+                                     ("history_song", "lp_track_id"),
+                                     ("history_name", "name, duration")):
+                sql.execute("CREATE INDEX IF NOT EXISTS %s\
+                             ON history(%s)" % (index, columns))
+        with SqlCursor(self, True) as sql:
             result = sql.execute("SELECT COUNT(*)\
                                   FROM history")
             v = result.fetchone()
@@ -62,88 +85,71 @@ class History:
                                              LIMIT %s)" % self.__DELETE)
                 sql.execute("VACUUM")
 
-    def add(self, name, duration, popularity, rate, ltime, mtime, loved,
-            album_loved, album_popularity, album_rate, album_synced):
+    def add(self, uri, lp_track_id, name, duration, stats):
         """
-            Add an item to history
-            @param name as str
-            @param duration as int
-            @param popularity as int
-            @param rate as int
-            @param ltime as int
-            @param mtime as int
-            @param loved as bool
-            @param album_loved as bool
-            @param album_popularity as int
-            @param album_rate as int
-            @param album_synced as int
+            Remember a song that leaves
+            @param uri as str
+            @param lp_track_id as str => its title, artists and album
+            @param name as str => of its file
+            @param duration as int => ms
+            @param stats as Stats
             @thread safe
         """
+        values = (name, duration // 1000, stats.popularity, stats.rate,
+                  stats.ltime, stats.mtime, stats.loved, stats.album_loved,
+                  stats.album_popularity, stats.album_rate, 0, uri,
+                  lp_track_id or "")
         with SqlCursor(self, True) as sql:
-            # Needed because of seconds to ms DB migration
-            # Value in DB is rounded version of Gstreamer value
-            duration //= 1000
-            if self.exists(name, duration):
-                sql.execute("UPDATE history\
-                             SET popularity=?,rate=?,ltime=?,mtime=?,loved=?,\
-                             album_loved=?,album_popularity=?,album_rate=?,\
-                             album_synced=?\
-                             WHERE name=? AND duration=?",
-                            (popularity, rate, ltime, mtime, loved,
-                             album_loved, album_popularity, album_rate,
-                             album_synced,
-                             name, duration))
-            else:
+            found = sql.execute("SELECT rowid FROM history WHERE uri=?",
+                                (uri,)).fetchone()
+            if found is None:
+                # From before 1.1: a line without an address
+                found = sql.execute("SELECT rowid FROM history\
+                                     WHERE name=? AND duration=? AND uri=''",
+                                    values[:2]).fetchone()
+            if found is None:
                 sql.execute("INSERT INTO history\
                              (name, duration, popularity, rate, ltime, mtime,\
                              loved, album_loved, album_popularity, album_rate,\
-                             album_synced)\
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (name, duration, popularity, rate, ltime, mtime,
-                             loved, album_loved, album_popularity, album_rate,
-                             album_synced))
-
-    def get(self, name, duration):
-        """
-            Get stats for track with name and duration
-            @param name as str
-            @param duration as int
-            @return (popularity, ltime, mtime,
-                     loved album, album_popularity, album_synced)
-             as (int, int, int, int, int, int)
-        """
-        with SqlCursor(self) as sql:
-            duration //= 1000
-            result = sql.execute("SELECT popularity, rate, ltime, mtime,\
-                                  loved, album_loved, album_popularity,\
-                                  album_rate, album_synced\
-                                  FROM history\
-                                  WHERE name=?\
-                                  AND duration=?",
-                                 (name, duration))
-            v = result.fetchone()
-            if v is not None:
-                return v
-            return (0, 0, 0, 0, 0, 0, 0, 0, 0)
-
-    def exists(self, name, duration):
-        """
-            Return True if entry exists
-            @param name as str
-            @param duration as int
-            @return bool
-        """
-        with SqlCursor(self) as sql:
-            result = sql.execute("SELECT rowid\
-                                  FROM history\
-                                  WHERE name=?\
-                                  AND duration=?",
-                                 (name, duration))
-            v = result.fetchone()
-            if v is not None:
-                return True
+                             album_synced, uri, lp_track_id)\
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            values)
             else:
-                return False
+                sql.execute("UPDATE history\
+                             SET name=?, duration=?, popularity=?, rate=?,\
+                             ltime=?, mtime=?, loved=?, album_loved=?,\
+                             album_popularity=?, album_rate=?,\
+                             album_synced=?, uri=?, lp_track_id=?\
+                             WHERE rowid=?", values + (found[0],))
+
+    def get(self, uri, lp_track_id, name, duration, is_gone):
+        """
+            What is known of a song that comes, or comes back
+            @param uri as str
+            @param lp_track_id as str
+            @param name as str
+            @param duration as int => ms
+            @param is_gone as function(str) => whether another address is
+                   nobody's any more: a song that is still there keeps its own
+            @return Stats/None
+        """
+        columns = "SELECT uri, popularity, rate, ltime, mtime, loved,\
+                   album_loved, album_popularity, album_rate FROM history "
+        with SqlCursor(self) as sql:
+            found = sql.execute(columns + "WHERE uri=?", (uri,)).fetchone()
+            if found is not None:
+                return Stats(*found[1:])
+            for (where, values) in (
+                    ("WHERE lp_track_id=? AND abs(duration-?) < 2",
+                     (lp_track_id, duration // 1000)),
+                    ("WHERE name=? AND duration=?",
+                     (name, duration // 1000))):
+                rows = [row for row in sql.execute(columns + where, values)
+                        if not row[0] or is_gone(row[0])]
+                # Several could be meant: then nobody is
+                if len(rows) == 1:
+                    return Stats(*rows[0][1:])
+        return None
 
     def get_cursor(self):
         """

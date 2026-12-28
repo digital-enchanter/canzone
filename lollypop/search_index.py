@@ -12,7 +12,7 @@
 
 from collections import namedtuple
 from re import findall
-from unicodedata import combining, normalize
+from unicodedata import category, normalize
 
 
 # Letters that don't come apart into a plain letter and an accent
@@ -20,6 +20,8 @@ LETTERS = str.maketrans({"ł": "l", "Ł": "l", "ø": "o", "Ø": "o", "đ": "d",
                          "Đ": "d", "ı": "i", "ß": "ss", "æ": "ae",
                          "Æ": "ae", "œ": "oe", "Œ": "oe", "þ": "th",
                          "ð": "d", "'": None, "’": None, "`": None})
+# Before one letter and after another it is the same small sigma
+SIGMA = str.maketrans({"ς": "σ"})
 
 Song = namedtuple("Song", "id album_id storage_type title artists album")
 Named = namedtuple("Named", "id storage_type name text")
@@ -28,13 +30,15 @@ Named = namedtuple("Named", "id storage_type name text")
 def plain(text):
     """
         Text as plain small words with a space around each, so that
-        " swo" is found in it only where a word begins with "swo"
+        " swo" is found in it only where a word begins with "swo". The
+        phone does the same (core/Song.kt): dev/tests/plain_words.py
         @param text as str
         @return str
     """
     decomposed = normalize("NFKD", (text or "").translate(LETTERS))
-    letters = "".join(c for c in decomposed if not combining(c)).lower()
-    return " %s " % " ".join(findall(r"[^\W_]+", letters))
+    letters = "".join(c for c in decomposed if category(c)[0] != "M")
+    return " %s " % " ".join(findall(r"[^\W_]+",
+                                     letters.lower().translate(SIGMA)))
 
 
 def pairs(text):

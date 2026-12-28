@@ -19,11 +19,9 @@ from gi.repository import Gio, Gst, GLib, Gtk
 from random import randint
 
 from lollypop.logger import Logger
-from lollypop.define import App, ArtSize, Repeat, Notifications
-from lollypop.objects_track import Track
+from lollypop.define import App, ArtSize, ScanType, Notifications
 from lollypop.wall_theme import IDENTITY, NAME
 
-from time import time
 
 class Server:
 
@@ -64,6 +62,8 @@ class Server:
                 args[i] = fd_list.get(args[i])
 
         try:
+            if method_name == "Get" and args[1] not in self.GetAll(args[0]):
+                raise ValueError("no such property: %s" % args[1])
             result = getattr(self, method_name)(*args)
 
             # out_args is atleast (signature1).
@@ -77,8 +77,10 @@ class Server:
                 invocation.return_value(variant)
             else:
                 invocation.return_value(None)
-        except:
-            pass
+        except Exception as e:
+            # Whoever asks hears that it didn't work, and doesn't wait
+            invocation.return_error_literal(
+                Gio.dbus_error_quark(), Gio.DBusError.INVALID_ARGS, str(e))
 
 
 class MPRIS(Server):
@@ -183,7 +185,6 @@ class MPRIS(Server):
             "/org/mpris/MediaPlayer2/TrackList/NoTrack")}
         self.__track_id = self.__get_media_id(0)
         self.__bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        self.__play_pause_time = int(time())
         Gio.bus_own_name_on_connection(self.__bus,
                                        self.__MPRIS_LOLLYPOP,
                                        Gio.BusNameOwnerFlags.NONE,
@@ -195,8 +196,6 @@ class MPRIS(Server):
         App().player.connect("status-changed", self.__on_status_changed)
         App().player.connect("volume-changed", self.__on_volume_changed)
         App().player.connect("rate-changed", self.__on_rate_changed)
-        App().settings.connect("changed::shuffle", self.__on_shuffle_changed)
-        App().settings.connect("changed::repeat", self.__on_repeat_changed)
 
     def Raise(self):
         self.__app.window.present_with_time(Gtk.get_current_event_time())
@@ -218,33 +217,32 @@ class MPRIS(Server):
         App().player.pause()
 
     def PlayPause(self):
-        play_pause_time = int(time())
-        if play_pause_time - self.__play_pause_time < 2:
-            App().player.next()
+        if App().player.current_track.id is None:
+            self.Play()
         else:
             App().player.play_pause()
-        self.__play_pause_time = play_pause_time
 
     def Stop(self):
         App().player.stop()
 
     def Play(self):
         if App().player.current_track.id is None:
-            App().player.set_party(True)
+            # As a press on the window's own button
+            App().window.play_again()
         else:
             App().player.play()
 
     def SetPosition(self, track_id, position):
-        App().player.seek(position / 1000)
+        # Another song plays by now: then it isn't meant
+        if track_id == self.__metadata["mpris:trackid"].get_string():
+            App().player.seek(max(0, position / 1000))
 
     def OpenUri(self, uri):
-        track_id = App().tracks.get_id_by_uri(uri)
-        if track_id:
-            App().player.load(Track(track_id))
+        App().scanner.update(ScanType.EXTERNAL, [uri])
 
     def Seek(self, offset):
         position = App().player.position
-        App().player.seek(position + offset / 1000)
+        App().player.seek(max(0, position + offset / 1000))
 
     def Seeked(self, position):
         self.__bus.emit_signal(
@@ -266,7 +264,7 @@ class MPRIS(Server):
         elif property_name == "HasTrackList":
             return GLib.Variant("b", False)
         elif property_name == "Shuffle":
-            return App().settings.get_value("shuffle")
+            return GLib.Variant("b", False)
         elif property_name in ["Rate", "MinimumRate", "MaximumRate"]:
             return GLib.Variant("d", 1.0)
         elif property_name == "Identity":
@@ -274,7 +272,7 @@ class MPRIS(Server):
         elif property_name == "DesktopEntry":
             return GLib.Variant("s", IDENTITY)
         elif property_name == "SupportedUriSchemes":
-            return GLib.Variant("as", ["file", "http"])
+            return GLib.Variant("as", ["file"])
         elif property_name == "SupportedMimeTypes":
             return GLib.Variant("as", ["application/ogg",
                                        "audio/x-vorbis+ogg",
@@ -283,14 +281,7 @@ class MPRIS(Server):
         elif property_name == "PlaybackStatus":
             return GLib.Variant("s", self.__get_status())
         elif property_name == "LoopStatus":
-            repeat = App().settings.get_enum("repeat")
-            if repeat == Repeat.ALL:
-                value = "Playlist"
-            elif repeat == Repeat.TRACK:
-                value = "Track"
-            else:
-                value = "None"
-            return GLib.Variant("s", value)
+            return GLib.Variant("s", "None")
         elif property_name == "Metadata":
             return GLib.Variant("a{sv}", self.__metadata)
         elif property_name == "Volume":
@@ -299,8 +290,11 @@ class MPRIS(Server):
             return GLib.Variant(
                 "x",
                 App().player.position * 1000)
-        elif property_name in ["CanGoNext", "CanGoPrevious",
-                               "CanPlay", "CanPause"]:
+        elif property_name == "CanPlay":
+            return GLib.Variant("b", True)
+        elif property_name == "CanGoNext":
+            return GLib.Variant("b", App().player.next_track.id is not None)
+        elif property_name in ["CanGoPrevious", "CanPause"]:
             return GLib.Variant("b", App().player.current_track.id is not None)
 
     def GetAll(self, interface):
@@ -338,16 +332,6 @@ class MPRIS(Server):
     def Set(self, interface, property_name, new_value):
         if property_name == "Volume":
             App().player.set_volume(new_value)
-        elif property_name == "Shuffle":
-            App().settings.set_value("shuffle", GLib.Variant("b", new_value))
-        elif property_name == "LoopStatus":
-            if new_value == "Playlist":
-                value = Repeat.ALL
-            elif new_value == "Track":
-                value = Repeat.TRACK
-            else:
-                value = Repeat.NONE
-            App().settings.set_enum("repeat", value)
 
     def PropertiesChanged(self, interface_name, changed_properties,
                           invalidated_properties):
@@ -430,7 +414,7 @@ class MPRIS(Server):
             if cover_path is not None:
                 self.__metadata["mpris:artUrl"] = GLib.Variant(
                     "s",
-                    "file://" + cover_path)
+                    GLib.filename_to_uri(cover_path))
 
     def __on_seeked(self, player, position):
         self.Seeked(position * 1000)
@@ -440,21 +424,6 @@ class MPRIS(Server):
                                {"Volume": GLib.Variant("d",
                                                        App().player.volume), },
                                [])
-
-    def __on_shuffle_changed(self, settings, value):
-        properties = {"Shuffle": App().settings.get_value("shuffle")}
-        self.PropertiesChanged(self.__MPRIS_PLAYER_IFACE, properties, [])
-
-    def __on_repeat_changed(self, settings, value):
-        repeat = App().settings.get_enum("repeat")
-        if repeat == Repeat.ALL:
-            value = "Playlist"
-        elif repeat == Repeat.TRACK:
-            value = "Track"
-        else:
-            value = "None"
-        properties = {"LoopStatus": GLib.Variant("s", value)}
-        self.PropertiesChanged(self.__MPRIS_PLAYER_IFACE, properties, [])
 
     def __on_rate_changed(self, player, rated_track_id, rating):
         # We only care about the current Track's rating.

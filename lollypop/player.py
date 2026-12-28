@@ -65,6 +65,7 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
         """
             Init player
         """
+        self.__counted = None
         GObject.GObject.__init__(self)
         AlbumsPlayer.__init__(self)
         AutoRandomPlayer.__init__(self)
@@ -148,11 +149,6 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
                                                     "/player.bin", "rb"))
                 if self._current_track.uri:
                     if albums:
-                        if was_party:
-                            # Tips: prevents player from loading albums
-                            self._is_party = True
-                            App().lookup_action("party").change_state(
-                                GLib.Variant("b", True))
                         self.set_albums(albums)
                         # Load track from player albums
                         index = self.album_ids.index(
@@ -278,6 +274,11 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
         """
         if track.id is None:
             return
+        # Several ask at a song's end; one playing counts once
+        playing = (track.id, self._start_time)
+        if self.__counted == playing:
+            return
+        self.__counted = playing
         # Track has been played
         # for at least half its duration, or for 4 minutes
         played = time() - self._start_time
@@ -307,6 +308,7 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
         AutoSimilarPlayer._on_stream_start(self, bus, message)
         self.set_next()
         self.set_prev()
+        self._has_begun()
 
 #######################
 # PRIVATE             #

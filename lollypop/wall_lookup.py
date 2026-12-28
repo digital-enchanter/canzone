@@ -27,7 +27,6 @@ from lollypop.search_index import plain
     Nothing here knows the window or the library: it can be tried by itself.
 """
 
-AGENT = "MusicWall/0.1 (private test build of a changed Lollypop)"
 MUSICBRAINZ = "https://musicbrainz.org/ws/2/"
 COVERS = "https://coverartarchive.org/"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
@@ -98,7 +97,7 @@ class Lookup:
     __lock = Lock()
     __last = 0
 
-    def __init__(self, agent=AGENT):
+    def __init__(self, agent):
         """
             Init lookup
             @param agent as str => who asks
@@ -173,21 +172,21 @@ class Lookup:
                 close, None, group.get("primary-type") or ""))
         return best(answers, limit)
 
-    def photograph(self, name):
+    def photograph(self, name, titles=(), wide=1920):
         """
             A photograph of an artist, from Wikimedia Commons: MusicBrainz
             knows who it is, Wikidata which picture is theirs
             @param name as str
+            @param titles as [str] => songs of theirs: several artists have
+                   the same name, and a song says which is meant
+            @param wide as int => px
             @return (bytes/None, str) => the picture, and who took it
             @raise Unanswered
         """
-        data = self.__ask("artist?query=%s&limit=5&fmt=json" % quote(
-            'artist:"%s"' % escape(name)))
-        found = [a for a in data.get("artists", [])
-                 if likeness(name, a.get("name", "")) > 0.93]
-        if not found:
+        person = self.__person(name, titles)
+        if person is None:
             return (None, "")
-        data = self.__ask("artist/%s?inc=url-rels&fmt=json" % found[0]["id"])
+        data = self.__ask("artist/%s?inc=url-rels&fmt=json" % person)
         items = [r["url"]["resource"].rsplit("/", 1)[-1]
                  for r in data.get("relations", [])
                  if r.get("type") == "wikidata"]
@@ -202,7 +201,8 @@ class Lookup:
             return (None, "")
         pages = self.__get(
             COMMONS + "?action=query&prop=imageinfo&iiprop=url|extmetadata&"
-            "iiurlwidth=1920&format=json&titles=" + quote("File:" + title))
+            "iiurlwidth=%d&format=json&titles=" % wide +
+            quote("File:" + title))
         try:
             info = list(pages["query"]["pages"].values())[0]["imageinfo"][0]
         except (KeyError, IndexError, TypeError):
@@ -262,6 +262,36 @@ class Lookup:
         if status != 200:
             raise Unanswered(status)
         return json.loads(data.decode("utf-8"))
+
+    def __person(self, name, titles):
+        """
+            Who is meant
+            @param name as str
+            @param titles as [str]
+            @return str/None => MusicBrainz's number for them
+            @raise Unanswered
+        """
+        for title in titles[:2]:
+            data = self.__ask("recording?query=%s&limit=10&fmt=json" % quote(
+                'recording:"%s" AND artist:"%s"' % (
+                    escape(title), escape(name))))
+            who = [c["artist"]["id"]
+                   for r in data.get("recordings", [])
+                   for c in r.get("artist-credit", [])
+                   if isinstance(c, dict) and "artist" in c and max(
+                       likeness(name, c["artist"].get("name", "")),
+                       likeness(name, c.get("name", ""))) > 0.93]
+            if who:
+                return max(set(who), key=who.count)
+        data = self.__ask("artist?query=%s&limit=5&fmt=json" % quote(
+            'artist:"%s"' % escape(name)))
+        found = [a["id"] for a in data.get("artists", [])
+                 if likeness(name, a.get("name", "")) > 0.93]
+        # Several with one name, and no song that says which: better nobody
+        # than somebody else
+        if not found or titles and len(found) > 1:
+            return None
+        return found[0]
 
     def __ask(self, question):
         """

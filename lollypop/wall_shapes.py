@@ -11,8 +11,8 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 from array import array
-from math import (acos, asin, atan2, ceil, cos, floor, pi, radians, sin,
-                  sqrt)
+from math import (acos, asin, atan2, ceil, cos, floor, hypot, pi, radians,
+                  sin, sqrt)
 from random import Random
 
 """
@@ -26,6 +26,7 @@ from random import Random
 NAMES = ("wall", "side", "sphere", "picture")
 
 LEAST = 420                # places on a sphere, however few the covers
+BAND = 2                   # rows above and below eye level that are always full
 WIDEST = radians(10.5)     # from one place to the next
 FIXED = 16
 LOOSE = 8
@@ -230,13 +231,107 @@ def compose(target, covers, across, down, seed=1):
 #######################
 # STONES              #
 #######################
+def around(signs, sphere):
+    """
+        The covers around the eye in their own order: from the front to the
+        right, all the way round. The signs, letters or months, stand at eye
+        level like those of a compass, each one with its first cover beside
+        it, as on the wall: a letter with another letter beside it would look
+        as if nothing stood behind it. The rest of its covers hang above and
+        below. The phone does the same
+        @param signs as [(int, int, int)] => its own number, and those of
+               its covers, from and until
+        @param sphere as Sphere
+        @return [int] => what hangs at each place of the sphere, or -1
+    """
+    size = len(sphere.places)
+    found = [-1] * size
+    many = sum(until - start for (at, start, until) in signs)
+    if not many:
+        return found
+    turns = [lon + 2 * pi if lon < -1e-9 else lon
+             for (lon, lat) in sphere.places]
+    lats = [lat for (lon, lat) in sphere.places]
+    places = sorted(range(size), key=lambda r: (turns[r], -lats[r]))
+    # What hangs to the right of each place, in its own row
+    (rows, right) = ({}, {})
+    for r in places:
+        rows.setdefault(round(lats[r] / sphere.step), []).append(r)
+    for row in rows.values():
+        right.update(zip(row, row[1:] + row[:1]))
+    before = 0
+    for (at, start, until) in signs:
+        wanted = turns[places[min(size - 1, size * before // many)]] + (
+            sphere.step / 2 if before else 0)
+        before += until - start
+
+        def away(rank):
+            far = abs(turns[rank] - wanted)
+            return hypot(1.6 * min(far, 2 * pi - far) * cos(lats[rank]),
+                         lats[rank])
+        # Where few covers belong to each, several signs want the same
+        # place: they stand one above the other rather than run away
+        free = [r for r in places if found[r] < 0]
+        place = min([r for r in free if right[r] != r and
+                     found[right[r]] < 0] or free, key=away)
+        found[place] = at
+        if until > start and found[right[place]] < 0:
+            found[right[place]] = start
+    # The rest goes to the other covers, to each sign as much as it has covers.
+    # Where there is more room than covers they hang there again, but no more
+    # than three times, except to fill five rows: a small collection is a band
+    # around the horizon, and reach() says how far it goes
+    free = [r for r in places if found[r] < 0]
+    hung = set(found)
+    rests = [until - start - (start in hung) for (at, start, until) in signs]
+    more = len(free) - sum(rests)
+    (done, need, first) = (0, 0, 0)
+    for ((at, start, until), rest) in zip(signs, rests):
+        own = until - start
+        done += own
+        need += rest
+        last = need + more * done // many
+        room = free[first:last]
+        room.sort(key=lambda r: abs(lats[r]))
+        rows = sum(1 for r in room if abs(lats[r]) < (BAND + 0.5) *
+                   sphere.step)
+        near = set(room[:max(3 * own, rows)])
+        room = [r for r in free[first:last] if r in near]
+        # Each round begins with another one: no cover beside itself. The
+        # first of them hangs beside its sign already
+        for (n, rank) in enumerate(room, own - rest):
+            found[rank] = start + (n + n // own * max(1, own * 2 // 5)) % own
+        first = last
+    return found
+
+
+def reach(hangs, sphere):
+    """
+        How far up and down the covers go without a gap
+        @param hangs as [int]/None => see around(); None: all over
+        @param sphere as Sphere
+        @return float => radians from the horizon
+    """
+    if hangs is None:
+        return pi / 2
+    rows = {}
+    for ((lon, lat), cover) in zip(sphere.places, hangs):
+        row = round(abs(lat) / sphere.step)
+        rows[row] = rows.get(row, True) and cover >= 0
+    full = 0
+    while rows.get(full + 1):
+        full += 1
+    return pi / 2 if full == max(rows) else (full + 0.5) * sphere.step
+
+
 class Stones:
     """
         A cover may be needed more than once: to fill the sphere, and as many
         stones of the picture. Each copy starts out from the cover itself
     """
 
-    def __init__(self, count, sphere, before, after):
+    def __init__(self, count, sphere, before, after, hangs=None, behind=(),
+                 narrow=(), thin=0.3):
         """
             Init stones
             @param count as int => covers
@@ -244,7 +339,14 @@ class Stones:
             @param before as {(int, int): (int, (float, float, float))}
                    => the picture that is there: cell => cover, colour
             @param after as the same => the picture that comes
+            @param hangs as [int]/None => see around(); None: one after the
+                   other from the front to the back
+            @param behind as [int] => the last ones are signs that only the
+                   sphere shows: out of which cover each of them grows
+            @param narrow as {int} => letters: narrower than a cover
+            @param thin as float => by how much
         """
+        real = count - len(behind)
         self.fixed = array("f")
         self.loose = array("f")
         self.of = [[] for i in range(count)]
@@ -252,7 +354,10 @@ class Stones:
         self.in_cell = {}
         spots = [[] for i in range(count)]
         for (rank, spot) in enumerate(sphere.places):
-            if rank < count or count < LEAST:
+            if hangs is not None:
+                if hangs[rank] >= 0:
+                    spots[hangs[rank]].append((rank, spot))
+            elif rank < count or count < LEAST:
                 spots[rank % count].append((rank, spot))
         cells = ([[] for i in range(count)], [[] for i in range(count)])
         for (all_, picture) in zip(cells, (before, after)):
@@ -278,11 +383,29 @@ class Stones:
                     self.in_cell[b[0]] = stone
                 ((ax, ay), ca) = a or b or ((0, 0), (0, 0, 0))
                 ((bx, by), cb) = b or a or ((0, 0), (0, 0, 0))
+                if i in narrow:
+                    # No stone of a picture: there is room to say it here
+                    ax = -thin
+                number = i if i < real else behind[i - real]
+                # Sideways and on the wall: below 0 it isn't seen there
+                (side, wall) = (number, number + 1) if j == 0 and i < real\
+                    else (-number - 1,) * 2
                 self.fixed.extend((
-                    i, 1 if j == 0 else 0, lon, lat, ax, ay, bx, by,
+                    side, wall, lon, lat, ax, ay, bx, by,
                     *ca, 1 if a else 0, *cb, 1 if b else 0))
                 self.loose.extend((i, -1, 0, 0, size, 0, 0,
                                    chance.random()))
+
+    def hang(self, numbers, unseen):
+        """
+            Say where on the wall each cover hangs
+            @param numbers as [float] => counted row by row
+            @param unseen as {int} => those that aren't seen there
+        """
+        for (i, (of, number)) in enumerate(zip(self.of, numbers)):
+            for (j, stone) in enumerate(of):
+                self.fixed[stone * FIXED + 1] = number + 1 if j == 0 and\
+                    i not in unseen else -number - 1
 
     def __len__(self):
         """

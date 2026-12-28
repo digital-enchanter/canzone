@@ -25,7 +25,13 @@ from gi.repository import Gio, GLib
 
 OLD = "org.gnome.Lollypop"
 NOT_ASKED = ("cs-api-key", "network-access-acl", "recent-youtube-dl",
-             "invidious-server", "web-search", "listenbrainz-user-token")
+             "invidious-server", "web-search", "listenbrainz-user-token",
+             # It filled lists anew from files at every start, over whatever
+             # somebody had put into them
+             "import-playlists",
+             # The engine's own: Canzone has no switch for them, and songs
+             # would come in another order than the line shows
+             "shuffle", "repeat", "party-ids", "transitions-party-only")
 # Lollypop from Flathub keeps its things apart from everybody else's
 FLATPAK = path.expanduser("~/.var/app/" + OLD)
 MOST = 800 * 1024 * 1024      # a cache larger than that is made anew

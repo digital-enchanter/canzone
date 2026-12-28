@@ -35,11 +35,14 @@ from lollypop.wall_stage import Stage
 from lollypop.wall_strip import Strip
 from lollypop.wall_shapes import NAMES
 from lollypop.wall_space import Corner, Space
-from lollypop.wall_theme import CSS, HOME, IDENTITY, NAME, IconButton
+from lollypop.wall_theme import CSS, HOME, IDENTITY, NAME, IconButton, icon
 from lollypop.wall_widget import Desk
+from lollypop import wall_order
 from lollypop.wall_together import Together
+from lollypop.wall_gallery import FEW, Gallery, Offer
+from lollypop.wall_ground import Ground
 
-PLACES = [("recent", "recent", "Recently added"),
+PLACES = [("recent", "recent", "Everything"),
           ("favourites", "star", "Favourites"),
           ("popular", "popular", "Popular"),
           ("albums", "albums", "Albums"),
@@ -98,6 +101,7 @@ class WallWindow(Handy.ApplicationWindow):
         self.__whole = ("", [])
         self.__order = None
         self.__is_full = False
+        self.__by_keys = False
         self.__save_id = None
         self.__update_id = None
         self.__stale = []
@@ -122,8 +126,9 @@ class WallWindow(Handy.ApplicationWindow):
         self.songs = SongsPage(self.library)
         self.link = Link(self.library)
         self.together = Together(self.library)
+        self.gallery = Gallery(self.library, self.together)
         self.settings = SettingsPage(self.library, self.covers, self.link,
-                                     self.together)
+                                     self.together, self.gallery)
         self.missing = MissingPage(self.library, self.covers,
                                    Search(self.library))
         self.progress = ProgressBar()
@@ -138,11 +143,16 @@ class WallWindow(Handy.ApplicationWindow):
         bar = Gtk.Scrollbar.new(Gtk.Orientation.VERTICAL,
                                 self.canvas.adjustment)
         bar.set_halign(Gtk.Align.END)
+        # Where everything can be seen there is nothing to scroll
+        self.canvas.adjustment.connect("changed", lambda a: bar.set_opacity(
+            1 if a.get_upper() > a.get_page_size() + 1 else 0))
         wall.add_overlay(bar)
         self.space = Space(self.covers, self.canvas)
         self.corner = Corner(self.space, self.canvas)
         wall.add_overlay(self.space)
         wall.add_overlay(self.corner)
+        self.corner.connect("wanted", self.__on_wanted)
+        self.__wall = wall
         self.__stack.add_named(wall, "wall")
         self.__stack.add_named(self.songs, "songs")
         self.__stack.add_named(self.settings, "settings")
@@ -155,17 +165,44 @@ class WallWindow(Handy.ApplicationWindow):
                        "playlists-updated", "playlists-renamed",
                        "playlist-track-added", "playlist-track-removed"):
             App().playlists.connect(signal, lambda *x: self.together.soon())
-        App().connect("shutdown", lambda x: self.together.stop())
+        App().connect("shutdown", lambda x: (self.gallery.stop(),
+                                             self.together.stop()))
         GLib.timeout_add(4000, self.together.start)
+        GLib.timeout_add(9000, self.gallery.start)
+        GLib.timeout_add(14000, self.offer_pictures)
+        self.gallery.connect("covers", self.__on_covers_given)
         self.missing.connect("renewed", self.__on_names_renewed)
         self.missing.connect("back", lambda x: self.go_back()
                              if self.__trail else self.show_page("recent"))
         self.__overlay = Gtk.Overlay()
         self.__overlay.add(self.__stack)
         self.__overlay.set_vexpand(True)
+        # The way out of every page that isn't one of the seven above
+        self.__back = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
+        self.__back.get_style_context().add_class("back")
+        button = Gtk.Button()
+        button.get_style_context().add_class("pill")
+        button.set_tooltip_text("Back (Escape)")
+        button.set_focus_on_click(False)
+        inside = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 8)
+        inside.add(Gtk.Image.new_from_surface(icon(
+            "backward", 18, "#eef0f3", self.get_scale_factor())))
+        inside.add(Gtk.Label(label="Back"))
+        button.add(inside)
+        button.connect("clicked", lambda x: self.go_back() if self.__trail
+                       else self.show_page("recent"))
+        self.__back.add(button)
+        self.__back.set_halign(Gtk.Align.START)
+        self.__back.set_valign(Gtk.Align.START)
+        self.__back.set_margin_start(20)
+        self.__back.set_margin_top(20)
+        self.__overlay.add_overlay(self.__back)
         box.add(self.__overlay)
         self.__over = Gtk.Overlay()
         self.__over.add(box)
+        self.ground = Ground(self.__over, self.covers)
+        self.ground.choose(App().settings.get_value("wall-ground")
+                           .get_string())
         self.stage = Stage(self.library, lambda: self.__overlay
                            .translate_coordinates(box, 0, 0)[1])
         self.stage.connect("changed", self.__on_stage_changed)
@@ -191,14 +228,15 @@ class WallWindow(Handy.ApplicationWindow):
                 ("pause", lambda x: App().player.play_pause()),
                 ("star", self.__on_star), ("star-row", self.__on_star_row),
                 ("artist", lambda x, name: self.show_artist(name)),
-                ("menu", self.__on_menu),
+                ("menu", self.__on_menu), ("mark", self.__on_mark),
                 ("all-songs", lambda x: self.__show_all_songs()),
                 ("pointed", lambda x, i: self.line.light(i))):
             self.canvas.connect(signal, method)
-            if signal in ("play", "pause", "artist", "menu"):
+            if signal in ("play", "pause", "artist", "menu", "mark"):
                 self.space.connect(signal, method)
         self.line.connect("pointed", lambda x, i: self.canvas.light(i))
         self.line.connect("again", lambda x, i: self.play_again(i))
+        self.line.connect("menu", lambda x, row: self.__on_menu(x, None, row))
         self.songs.connect("play", self.__on_play_row)
         self.songs.connect("star", self.__on_star_row)
         self.songs.connect("menu", self.__on_menu)
@@ -209,7 +247,6 @@ class WallWindow(Handy.ApplicationWindow):
         player.connect("volume-changed", self.__on_volume_changed)
         App().scanner.connect("scan-finished", self.__on_scan_finished)
         App().scanner.connect("updated", self.__on_library_updated)
-        App().enable_special_shortcuts(False)
         self.__container = Nowhere(
             progress=self.progress, show_view=self.__show_view,
             add_overlay=self.__add_overlay, go_back=self.go_back,
@@ -222,7 +259,10 @@ class WallWindow(Handy.ApplicationWindow):
             end=Nowhere(devices_popover=Nowhere(devices=[])),
             playback=Nowhere(back_button=Nowhere(
                 get_sensitive=lambda: bool(self.__trail))))
+        self.__stack.connect("notify::visible-child-name",
+                             self.__on_page_shown)
         self.show_page("recent")
+        self.canvas.grab_focus()
         self.__update_player()
         self.__first = self.canvas.connect_after(
             "size-allocate", self.__on_first_size)
@@ -273,11 +313,13 @@ class WallWindow(Handy.ApplicationWindow):
             Read this page again, and stay where we are on it
         """
         value = self.canvas.adjustment.get_value()
+        shifts = self.canvas.shifts
         page = self.__page
         if page is not None and page[0] not in ("settings", "missing",
                                                 "lookup"):
             self.__page = None
             self.__go(page, False, True)
+            self.canvas.shifts = shifts
             self.canvas.adjustment.set_value(value)
 
     @property
@@ -333,7 +375,7 @@ class WallWindow(Handy.ApplicationWindow):
 #######################
     def __make_header(self):
         """
-            Icons, search, what plays, and the buttons
+            Icons, search, and the buttons. What plays stands on the line
             @return Gtk.Widget
         """
         header = self.__header = Handy.HeaderBar()
@@ -363,7 +405,7 @@ class WallWindow(Handy.ApplicationWindow):
         self.finds.connect("album", self.__on_found_album)
         self.finds.connect("song", self.__on_found_song)
         self.finds.connect("all", lambda x, typed: self.show_found(typed))
-        self.__gear = IconButton("settings", "Preferences", 20)
+        self.__gear = IconButton("settings", "Preferences", 20, chosen=True)
         self.__gear.connect("clicked", lambda x: self.show_settings())
         header.pack_end(self.__gear)
         self.__volume = Gtk.Scale.new_with_range(
@@ -390,20 +432,15 @@ class WallWindow(Handy.ApplicationWindow):
             button.connect("clicked", action)
             header.pack_end(button)
             self.__buttons[name] = button
-        now = Gtk.Box.new(Gtk.Orientation.VERTICAL, 1)
-        now.set_valign(Gtk.Align.CENTER)
-        now.set_margin_end(10)
-        self.__now = []
-        for style in ("now", "now2"):
-            label = Gtk.Label.new("")
-            label.set_xalign(1)
-            label.set_ellipsize(Pango.EllipsizeMode.END)
-            label.set_max_width_chars(30)
-            label.set_width_chars(16)
-            label.get_style_context().add_class(style)
-            now.add(label)
-            self.__now.append(label)
-        header.pack_end(self.__if_room(now))
+
+        def on_centred(*ignore):
+            # The mark in the middle of the line has the button on it, and a
+            # right click on a song the rest
+            for button in self.__buttons.values():
+                button.set_no_show_all(self.line.is_centred)
+                button.set_visible(not self.line.is_centred)
+        App().settings.connect("changed::line-centred", on_centred)
+        on_centred()
         return header
 
     def __if_room(self, widget):
@@ -438,6 +475,11 @@ class WallWindow(Handy.ApplicationWindow):
         for (place, button) in self.__places.items():
             button.set_on(kind == "page" and place == name)
         self.__gear.set_on(kind == "settings")
+        self.__back.set_visible(kind != "page")
+        # It lies on nothing: these pages begin below it. The preferences
+        # have room of their own there
+        for part in (self.__wall, self.songs, self.missing):
+            part.set_margin_top(0 if kind == "page" else 64)
         self.__rows = []
         try:
             SqlCursor.add(App().db)
@@ -461,18 +503,117 @@ class WallWindow(Handy.ApplicationWindow):
             self.__stack.set_visible_child_name("songs")
             return
         self.__title = dict((p[0], p[2]) for p in PLACES)[name]
+        order = self.order_of(name)
+        signs = []
         if name == "playlists":
             tiles = [t for t in (self.__make_playlist(i, n) for (i, n) in
                                  App().playlists.get()) if t is not None]
         else:
-            tiles = getattr(self.library, name)()
+            tiles = self.library.page(name, order, True)
+            if not self.is_shelved and order not in (wall_order.AZ,
+                                                     wall_order.ZA):
+                # Months and heaps are signs for the sphere, not tiles
+                (tiles, signs) = wall_order.apart(tiles)
+        self.space.signs = signs
+        # All around, the newest are enough: the wall has the rest
+        self.space.enough = 400 if (name, order) == (
+            "recent", wall_order.NEWEST) else 4000
+        self.canvas.letters = App().settings.get_value(
+            "wall-letters").get_string()
+        self.canvas.square = App().settings.get_value(
+            "wall-letters-square").get_boolean()
         self.canvas.show_tiles(tiles, [], EMPTY.get(
             name, "Reading your music\u2026 The first covers will hang here "
                   "in a moment." if App().scanner.is_locked() else
                   "No music yet. Choose your music folder in the "
                   "preferences, the last icon at the top right."),
-            name == "favourites")
+            name == "favourites", self.is_shelved)
+        self.corner.show_order(order, wall_order.ORDERS.get(name, ()),
+                               self.is_shelved)
         self.__stack.set_visible_child_name("wall")
+
+    def __show_letters(self, name):
+        """
+            All letters, months or heaps of a page at once
+            @param name as str
+        """
+        self.canvas.letters = App().settings.get_value(
+            "wall-letters").get_string()
+        self.canvas.square = App().settings.get_value(
+            "wall-letters-square").get_boolean()
+        self.canvas.show_tiles([t for t in self.library.page(
+            name, self.order_of(name), True) if t.kind == "mark"],
+            whole=True)
+        self.__stack.set_visible_child_name("wall")
+
+    def __on_mark(self, widget, tile):
+        """
+            A letter was pressed: all of them show, and the next press goes
+            to the one that is chosen
+            @param widget as Gtk.Widget
+            @param tile as Tile
+        """
+        (kind, name) = self.__page
+        if kind == "page" and name in wall_order.ORDERS:
+            self.__go(("letters", name))
+        elif kind == "letters":
+            self.go_back()
+            for mark in self.canvas.tiles:
+                if mark.kind == "mark" and mark.name == tile.name:
+                    self.canvas.go_to(mark)
+            self.space.go_to(tile.name)
+
+    @property
+    def is_shelved(self):
+        return App().settings.get_value("wall-shelves").get_boolean()
+
+    def order_of(self, page):
+        """
+            How a page is sorted
+            @param page as str
+            @return str/None => None: this page can't be sorted
+        """
+        if page not in wall_order.ORDERS:
+            return None
+        chosen = dict(App().settings.get_value("wall-orders")).get(page)
+        return chosen if chosen in wall_order.ORDERS[page] else\
+            wall_order.ORDERS[page][0]
+
+    def __on_wanted(self, corner, what):
+        """
+            The tool at the right edge
+            @param corner as Corner
+            @param what as str
+        """
+        if what == "settings":
+            self.show_settings()
+        elif what in ("wall", "shelves"):
+            self.shelve(what == "shelves")
+        else:
+            self.sort(what)
+
+    def sort(self, order):
+        """
+            Sort the page that is open
+            @param order as str
+        """
+        (kind, name) = self.__page
+        if kind != "page" or order not in wall_order.ORDERS.get(name, ()):
+            return
+        orders = dict(App().settings.get_value("wall-orders"))
+        orders[name] = order
+        App().settings.set_value("wall-orders", GLib.Variant("a{ss}", orders))
+        self.__show_page(name)
+
+    def shelve(self, yes):
+        """
+            Hang the wall as shelves, or as it was
+            @param yes as bool
+        """
+        App().settings.set_value("wall-shelves", GLib.Variant("b", yes))
+        (kind, name) = self.__page
+        if kind == "page":
+            self.__show_page(name)
 
     def show_settings(self):
         """
@@ -488,6 +629,7 @@ class WallWindow(Handy.ApplicationWindow):
 
     def __show_settings(self, name):
         self.__title = "Preferences"
+        self.settings.color = self.ground.color
         self.settings.refresh(self.canvas.tiles)
         self.__stack.set_visible_child_name("settings")
 
@@ -514,6 +656,9 @@ class WallWindow(Handy.ApplicationWindow):
         if what == "pitch":
             self.canvas.set_pitch(App().settings.get_value("cover-pitch")
                                   .get_int32())
+        elif what == "ground":
+            self.ground.choose(App().settings.get_value("wall-ground")
+                               .get_string())
         elif what == "missing":
             self.__go(("missing", ""))
         elif what == "equalizer":
@@ -536,6 +681,27 @@ class WallWindow(Handy.ApplicationWindow):
         if self.__page in (("page", "playlists"), ("page", "favourites")):
             self.reload()
         self.canvas.refresh_stars()
+
+    def __on_covers_given(self, gallery, uris):
+        """
+            Another device chose covers for these songs
+            @param gallery as Gallery
+            @param uris as [str]
+        """
+        from glob import glob
+        from hashlib import md5
+        from os import unlink
+        for uri in uris:
+            for kept in glob("%s/song2-%s_*" % (CACHE_PATH, md5(
+                    uri.encode("utf-8")).hexdigest())):
+                unlink(kept)
+            track = Track(App().tracks.get_id_by_uri(uri))
+            if track.id is None or track.album is None:
+                continue
+            App().album_art.uncache(track.album)
+            self.covers.forget("t%s" % track.id)
+            self.covers.forget("a%s" % track.album.id)
+        self.canvas.queue_draw()
 
     def __on_names_renewed(self, page, proposals):
         """
@@ -691,6 +857,32 @@ class WallWindow(Handy.ApplicationWindow):
             window.show()
         except Exception as e:
             Logger.error("WallWindow::__show_equalizer(): %s", e)
+
+    def offer_pictures(self):
+        """
+            Pictures of the artists are a big download: ask, and only once
+        """
+        settings = App().settings
+        if settings.get_value("artist-pictures-offered").get_boolean() or\
+                settings.get_value("artist-pictures").get_boolean() or\
+                not settings.get_value("network-access").get_boolean():
+            return
+
+        def counted(artists, missing):
+            if missing < FEW:
+                return
+
+            def done(yes):
+                settings.set_value("artist-pictures-offered",
+                                   GLib.Variant("b", True))
+                offer.destroy()
+                if yes:
+                    settings.set_value("artist-pictures",
+                                       GLib.Variant("b", True))
+            offer = self.offer = Offer(missing, done)
+            self.__overlay.add_overlay(offer)
+            offer.show_all()
+        self.gallery.count(counted)
 
     def __add_overlay(self, widget):
         """
@@ -954,6 +1146,9 @@ class WallWindow(Handy.ApplicationWindow):
         elif tile.kind != "playlist":
             add("Take its star" if tile.starred else "Give it a star",
                 lambda: self.__on_star(None, tile))
+        if widget is self.line:
+            add("Put them back in order" if self.__buttons["shuffle"].is_on
+                else "Mix what follows", self.toggle_shuffle)
         lists = Gtk.Menu()
         for (playlist_id, name) in App().playlists.get():
             add(name, lambda i=playlist_id: self.__add_to_list(i, rows),
@@ -1067,8 +1262,7 @@ class WallWindow(Handy.ApplicationWindow):
         name = rows[0].name if rows else track.name if plays else ""
         artists = rows[0].artists if rows else ", ".join(
             a for a in track.artists if a != "Unknown") if plays else ""
-        self.__now[0].set_text(name)
-        self.__now[1].set_text(artists)
+        self.ground.play(rows[0].key if rows else None)
         self.set_title("%s - %s" % (artists, name) if artists else
                        name or NAME)
         for name in ("star", "prev", "play", "next"):
@@ -1161,13 +1355,19 @@ class WallWindow(Handy.ApplicationWindow):
         if control and key in (Gdk.KEY_Down, Gdk.KEY_Up):
             (self.stage.open if key == Gdk.KEY_Down else self.stage.close)()
             return True
+        if key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_F6):
+            self.__go_by_keys(True)
         if self.__entry.has_focus():
             return False
-        if isinstance(self.get_focus(), (Gtk.Switch, Gtk.Button, Gtk.Scale,
-                                         Gtk.Entry)) and key in (
-                Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_Left, Gdk.KEY_Right,
-                Gdk.KEY_Up, Gdk.KEY_Down) and not control and not alt:
-            # They are for what the keyboard stands on
+        focus = self.get_focus()
+        if not control and not alt and (isinstance(focus, (
+                Gtk.Switch, Gtk.Button, Gtk.Scale, Gtk.Entry)) and key in (
+                Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down) or
+                (isinstance(focus, Gtk.Entry) or self.__by_keys and
+                 isinstance(focus, (Gtk.Switch, Gtk.Button))) and
+                key in (Gdk.KEY_space, Gdk.KEY_Return)):
+            # They are for what the keyboard stands on. A button that was
+            # clicked with the mouse doesn't count: space stops the music
             return False
         if alt and key == Gdk.KEY_Left:
             self.go_back()
@@ -1184,8 +1384,14 @@ class WallWindow(Handy.ApplicationWindow):
                 10000 if key == Gdk.KEY_Right else -10000))))
         elif key == Gdk.KEY_Escape and self.stage.is_open:
             self.stage.close()
+        elif key == Gdk.KEY_F6 and on_wall:
+            self.corner.take_keys()
+        elif key == Gdk.KEY_Escape and self.corner.has_keys:
+            self.canvas.grab_focus()
         elif key == Gdk.KEY_Escape and on_wall and self.space.is_shown:
-            self.corner.buttons["wall"].clicked()
+            # Home to the wall, on its shelves if it has some
+            self.space.set_shape("wall")
+            App().settings.set_value("wall-shape", GLib.Variant("s", "wall"))
         elif key == Gdk.KEY_Escape:
             if not (on_wall and self.canvas.close_opened()):
                 self.go_back()
@@ -1248,6 +1454,32 @@ class WallWindow(Handy.ApplicationWindow):
             self.corner.wake()
         self.__moved_to = (x, y)
 
+    def __go_by_keys(self, yes):
+        """
+            Somebody goes about with the keyboard, or with the mouse: only
+            the first needs to see where the keyboard stands
+            @param yes as bool
+        """
+        self.__by_keys = yes
+        context = self.get_style_context()
+        (context.add_class if yes else context.remove_class)("keys")
+
+    def __on_page_shown(self, stack, *ignore):
+        """
+            A new page hands the keyboard to its first button, and the space
+            bar, meant to stop the music, would press it. Whoever uses the
+            mouse keeps the keyboard for the music
+            @param stack as Gtk.Stack
+        """
+        focus = self.get_focus()
+        if self.__by_keys or focus is not None and\
+                not focus.is_ancestor(stack):
+            return
+        if stack.get_visible_child_name() == "wall":
+            self.canvas.grab_focus()
+        else:
+            self.set_focus(None)
+
     def __fill_screen(self):
         """
             Fill the screen, or go back to a window
@@ -1264,6 +1496,7 @@ class WallWindow(Handy.ApplicationWindow):
             @param x as float
             @param y as float
         """
+        self.__go_by_keys(False)
         if not self.finds.is_shown:
             return
         (x, y) = self.translate_coordinates(self.__over, int(x), int(y))

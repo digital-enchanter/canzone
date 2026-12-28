@@ -12,7 +12,8 @@
     <p>Canzone hangs your music on a wall. Point at a cover and it grows a little, click it and it plays, with its songs right beside it. One line across the top shows what you played, what plays now and everything that follows, drawn to scale.</p>
     <ul>
       <li>A search that is always there and finds artists, albums and songs while you type</li>
-      <li>The wall in other shapes: sideways, all around you on the inside of a sphere, or as one big picture, the cover that plays, made of all the others</li>
+      <li>The wall by name or by date, with a card for every letter or month</li>
+      <li>The wall in other shapes: on shelves, sideways, all around you on the inside of a sphere, or as one big picture, the cover that plays, made of all the others</li>
       <li>Only the artwork, filling the window, with its own light behind it or a photograph of the artist</li>
       <li>Stars on covers and songs, and a page for your favourites</li>
       <li>Missing covers and names from MusicBrainz, shown to you before anything changes</li>
@@ -24,10 +25,17 @@
   </description>
   <launchable type="desktop-id">org.digitalenchanter.Canzone.desktop</launchable>
   <url type="homepage">https://digitalenchanter.org/apps/canzone/</url>
+  <url type="bugtracker">https://github.com/digital-enchanter/canzone/issues</url>
+  <url type="vcs-browser">https://github.com/digital-enchanter/canzone</url>
+  <url type="contact">https://digitalenchanter.org/apps/canzone/#contact</url>
   <screenshots>
     <screenshot type="default">
       <caption>The wall, with the line across the top</caption>
       <image>https://digitalenchanter.org/apps/canzone/media/wall.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>On shelves, with a card for every letter</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/shelves.jpg</image>
     </screenshot>
     <screenshot>
       <caption>All around you</caption>
@@ -48,6 +56,20 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-28">
+      <description>
+        <p>The wall got shelves, an order and colours.</p>
+        <ul>
+          <li>By name or by date, with a card for every letter or month, and on shelves that can be pulled along</li>
+          <li>One tool at the right edge for shapes, sizes and order</li>
+          <li>Eight backgrounds, and five kinds of letters</li>
+          <li>A click inside a later song on the line plays it from there; a click on the white mark stops and goes on</li>
+          <li>The line has a second way: the mark stays in the middle with play and pause on it, and the songs are pulled under it</li>
+          <li>The card that says a new song has buttons</li>
+          <li>Far less memory, and many mends</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-26">
       <description><p>The first one.</p></description>
     </release>

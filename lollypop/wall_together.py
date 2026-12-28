@@ -158,6 +158,24 @@ class Together(GObject.Object):
         """
         return self.__state["id"]
 
+    @property
+    def shelf(self):
+        """
+            The folder all devices share, None if they don't
+            @return str/None
+        """
+        return self.__shelf.path if self.__shelf is not None else None
+
+    def songs(self):
+        """
+            The songs in the shared music folder
+            @return {str: str} => path from the music folder on: uri
+        """
+        if self.__folder is None:
+            return {}
+        return {path: song[0] for (path, song) in
+                Here(self.__library, self.__folder).songs.items()}
+
     def start(self):
         """
             Begin, or begin again after it was switched on
@@ -278,12 +296,15 @@ class Together(GObject.Object):
                            state["lists"].items() if n in after.lists}
         self.__add_hints(merged, after)
         self.__save()
-        self.__write(after)
+        written = self.__write(after)
         self.__others = {v["device"].get("id", n[:10]): v["device"].get(
             "name", "") for (n, v) in found.items()
             if ".plays" not in n and isinstance(v.get("device"), dict) and
             n[:10] != self.device}
-        if self.strangers:
+        if not written:
+            # That was said already, and nothing else matters as much
+            pass
+        elif self.strangers:
             self.asks = "%s and its stars and lists are in this folder. "\
                 "Bring them together with yours?" % " and ".join(sorted(
                     v.get("device", {}).get("name", "") or "Another device"
@@ -453,6 +474,7 @@ class Together(GObject.Object):
             Our file, if it says something else now, and how often songs were
             played here, once in a while
             @param here as Here
+            @return bool => False if it can't be written
         """
         state = self.__state
         head = {"canzone": sync.FORMAT, "sets": state["sets"],
@@ -473,6 +495,8 @@ class Together(GObject.Object):
         except (OSError, UnicodeEncodeError) as e:
             Logger.error("Together::__write(): %s", e)
             self.__say("It can't write into %s: %s" % (self.__shelf.path, e))
+            return False
+        return True
 
     def __say(self, text):
         self.said = text
