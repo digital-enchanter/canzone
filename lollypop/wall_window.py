@@ -14,6 +14,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Handy, Pango
 
 from os.path import exists
 from random import shuffle
+from threading import Thread
+from time import time
 
 from lollypop.define import App, CACHE_PATH, ScanType, Type
 from lollypop.logger import Logger
@@ -35,11 +37,14 @@ from lollypop.wall_stage import Stage
 from lollypop.wall_strip import Strip
 from lollypop.wall_shapes import NAMES
 from lollypop.wall_space import Corner, Space
-from lollypop.wall_theme import CSS, HOME, IDENTITY, NAME, IconButton, icon
+from lollypop.wall_lookup import fetch
+from lollypop.wall_news import is_due, is_newer, newest
+from lollypop.wall_theme import (
+    AGENT, CSS, HOME, IDENTITY, NAME, VERSION, IconButton, icon)
 from lollypop.wall_widget import Desk
 from lollypop import wall_order
 from lollypop.wall_together import Together
-from lollypop.wall_gallery import FEW, Gallery, Offer
+from lollypop.wall_gallery import FEW, Gallery, Offer, pictures_offer
 from lollypop.wall_ground import Ground
 
 PLACES = [("recent", "recent", "Everything"),
@@ -116,6 +121,8 @@ class WallWindow(Handy.ApplicationWindow):
         """
             Setup window content
         """
+        # The message that is shown, or was
+        self.offer = None
         self.library = Library()
         self.covers = Covers()
         self.past = Past()
@@ -134,7 +141,6 @@ class WallWindow(Handy.ApplicationWindow):
         self.progress = ProgressBar()
         box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
         box.add(self.__make_header())
-        box.add(self.line)
         box.add(self.progress)
         self.__stack = Gtk.Stack()
         self.__stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -151,6 +157,7 @@ class WallWindow(Handy.ApplicationWindow):
         self.corner = Corner(self.space, self.canvas)
         wall.add_overlay(self.space)
         wall.add_overlay(self.corner)
+        wall.add_overlay(self.corner.handle)
         self.corner.connect("wanted", self.__on_wanted)
         self.__wall = wall
         self.__stack.add_named(wall, "wall")
@@ -170,8 +177,18 @@ class WallWindow(Handy.ApplicationWindow):
         GLib.timeout_add(4000, self.together.start)
         GLib.timeout_add(9000, self.gallery.start)
         GLib.timeout_add(14000, self.offer_pictures)
+        GLib.timeout_add(20000, lambda: self.ask_for_news() and False)
+        GLib.timeout_add_seconds(3600, self.ask_for_news)
+
+        def on_tell(settings, key):
+            # Whoever switches it on wants to know now
+            settings.set_value("news-asked", GLib.Variant("x", 0))
+            self.ask_for_news()
+        App().settings.connect("changed::tell-news", on_tell)
         self.gallery.connect("covers", self.__on_covers_given)
         self.missing.connect("renewed", self.__on_names_renewed)
+        self.missing.connect("internet",
+                             lambda x: self.show_settings("internet"))
         self.missing.connect("back", lambda x: self.go_back()
                              if self.__trail else self.show_page("recent"))
         self.__overlay = Gtk.Overlay()
@@ -197,14 +214,38 @@ class WallWindow(Handy.ApplicationWindow):
         self.__back.set_margin_start(20)
         self.__back.set_margin_top(20)
         self.__overlay.add_overlay(self.__back)
-        box.add(self.__overlay)
+        # The line lies across the top, or stands beside the page
+        beside = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
+        self.__overlay.set_hexpand(True)
+        beside.add(self.__overlay)
+        box.add(beside)
+
+        def on_side(*ignore):
+            old = self.line.get_parent()
+            if old is not None:
+                old.remove(self.line)
+            if self.line.turn():
+                beside.pack_end(self.line, False, False, 0)
+            else:
+                box.pack_start(self.line, False, False, 0)
+                box.reorder_child(self.line, 1)
+            self.line.show()
+            # Beside an upright line the tool lies along the bottom
+            self.corner.lie(self.line.is_upright)
+            self.__place_offer()
+        on_side()
+        App().settings.connect("changed::line-side", on_side)
         self.__over = Gtk.Overlay()
         self.__over.add(box)
         self.ground = Ground(self.__over, self.covers)
+        self.ground.on_color = self.settings.show_color
         self.ground.choose(App().settings.get_value("wall-ground")
                            .get_string())
-        self.stage = Stage(self.library, lambda: self.__overlay
-                           .translate_coordinates(box, 0, 0)[1])
+        self.stage = Stage(
+            self.library,
+            lambda: self.__overlay.translate_coordinates(box, 0, 0)[1],
+            lambda: self.line.get_allocated_width()
+            if self.line.is_upright else 0)
         self.stage.connect("changed", self.__on_stage_changed)
         self.stage.connect("fullscreen", lambda x: self.__fill_screen())
         self.__over.add_overlay(self.stage)
@@ -581,13 +622,11 @@ class WallWindow(Handy.ApplicationWindow):
 
     def __on_wanted(self, corner, what):
         """
-            The tool at the right edge
+            The tool in the corner
             @param corner as Corner
             @param what as str
         """
-        if what == "settings":
-            self.show_settings()
-        elif what in ("wall", "shelves"):
+        if what in ("wall", "shelves"):
             self.shelve(what == "shelves")
         else:
             self.sort(what)
@@ -615,22 +654,44 @@ class WallWindow(Handy.ApplicationWindow):
         if kind == "page":
             self.__show_page(name)
 
-    def show_settings(self):
+    def show_settings(self, part=None):
         """
             Show the preferences, or go back from them
+            @param part as str/None => one part of them, see PARTS there.
+                   None: the one that was open last
         """
-        if self.__page == ("settings", ""):
-            if self.__trail:
+        here = ("settings", "")
+        if part is not None:
+            self.settings.show_part(part)
+            if self.__page == here:
+                return
+            if self.__trail and self.__trail[-1] == here:
                 self.go_back()
-            else:
-                self.show_page("recent")
+                return
+        if self.__page != here:
+            if part is None and self.__page == ("page", "recent") and\
+                    not self.canvas.tiles:
+                # An empty wall: they come to choose their music folder
+                self.settings.show_part("music")
+            self.__go(here)
+        elif self.__trail:
+            self.go_back()
         else:
-            self.__go(("settings", ""))
+            self.show_page("recent")
+
+    def show_tool(self):
+        """
+            Show the wall, with the tool open on it: the wall one came from,
+            if there is one
+        """
+        walls = [name for (kind, name) in self.__trail
+                 if kind == "page" and name in wall_order.ORDERS]
+        self.show_page(walls[-1] if walls else "recent")
+        self.corner.point_out(self.__by_keys)
 
     def __show_settings(self, name):
         self.__title = "Preferences"
-        self.settings.color = self.ground.color
-        self.settings.refresh(self.canvas.tiles)
+        self.settings.refresh()
         self.__stack.set_visible_child_name("settings")
 
     def __show_missing(self, name):
@@ -654,11 +715,22 @@ class WallWindow(Handy.ApplicationWindow):
             @param what as str
         """
         if what == "pitch":
-            self.canvas.set_pitch(App().settings.get_value("cover-pitch")
-                                  .get_int32())
+            pitch = App().settings.get_value("cover-pitch").get_int32()
+            self.canvas.set_pitch(pitch)
+            if self.space.is_one_size:
+                self.space.set_pitch(pitch)
+            self.corner.update()
         elif what == "ground":
             self.ground.choose(App().settings.get_value("wall-ground")
                                .get_string())
+        elif what == "internet":
+            # Switched off, nothing that is under way goes on
+            self.gallery.stop()
+            self.gallery.start()
+            if self.missing.search.is_running:
+                self.missing.search.stop()
+        elif what == "tool":
+            self.show_tool()
         elif what == "missing":
             self.__go(("missing", ""))
         elif what == "equalizer":
@@ -879,10 +951,63 @@ class WallWindow(Handy.ApplicationWindow):
                 if yes:
                     settings.set_value("artist-pictures",
                                        GLib.Variant("b", True))
-            offer = self.offer = Offer(missing, done)
-            self.__overlay.add_overlay(offer)
-            offer.show_all()
+            offer = pictures_offer(missing, done)
+            self.__say(offer)
         self.gallery.count(counted)
+
+    def __say(self, offer):
+        """
+            A message at the lower edge of the wall, above the tool where
+            that lies there
+            @param offer as Offer
+        """
+        if self.offer is not None and self.offer.get_mapped():
+            # One after the other: the newer one is what counts
+            self.offer.destroy()
+        self.offer = offer
+        self.__place_offer()
+        self.__overlay.add_overlay(offer)
+        offer.show_all()
+
+    def __place_offer(self):
+        if self.offer is not None:
+            self.offer.set_margin_bottom(82 if self.line.is_upright else 26)
+
+    def ask_for_news(self, get=fetch):
+        """
+            Is there a newer version? Only for those who want to know
+            @param get as callable => stands in for the web in tests
+            @return bool => ask me again
+        """
+        settings = App().settings
+        if not settings.get_value("tell-news").get_boolean() or\
+                not settings.get_value("network-access").get_boolean() or\
+                not is_due(settings.get_value("news-asked").get_int64(),
+                           int(time())):
+            return True
+        settings.set_value("news-asked", GLib.Variant("x", int(time())))
+
+        def tell(version):
+            if version is None or not is_newer(version, VERSION):
+                return False
+            self.settings.tell(version)
+            if version == settings.get_value("news-told").get_string():
+                return False
+
+            def done(yes):
+                settings.set_value("news-told", GLib.Variant("s", version))
+                offer.destroy()
+                if yes:
+                    Gtk.show_uri_on_window(self, HOME, Gdk.CURRENT_TIME)
+            offer = Offer(
+                "Canzone %s is there" % version, "You have %s. Its page says "
+                "what is new, and has the file to download." % VERSION,
+                "Not now", "Its page", done)
+            self.__say(offer)
+            return False
+        Thread(target=lambda: GLib.idle_add(tell, newest(AGENT, get)),
+               daemon=True).start()
+        return True
 
     def __add_overlay(self, widget):
         """
@@ -1388,13 +1513,13 @@ class WallWindow(Handy.ApplicationWindow):
             self.corner.take_keys()
         elif key == Gdk.KEY_Escape and self.corner.has_keys:
             self.canvas.grab_focus()
-        elif key == Gdk.KEY_Escape and on_wall and self.space.is_shown:
-            # Home to the wall, on its shelves if it has some
-            self.space.set_shape("wall")
-            App().settings.set_value("wall-shape", GLib.Variant("s", "wall"))
+            self.corner.wake()
         elif key == Gdk.KEY_Escape:
             if not (on_wall and self.canvas.close_opened()):
                 self.go_back()
+        elif self.__page == ("settings", "") and key in (Gdk.KEY_Down,
+                                                         Gdk.KEY_Up):
+            self.settings.step(1 if key == Gdk.KEY_Down else -1)
         elif on_wall and self.space.is_shown and key in MOVES:
             self.space.move_by(*MOVES[key])
         elif on_wall and key in (Gdk.KEY_Page_Down, Gdk.KEY_Page_Up):
@@ -1449,9 +1574,6 @@ class WallWindow(Handy.ApplicationWindow):
         """
         if self.stage.is_open and (x, y) != self.__moved_to:
             self.stage.wake()
-        elif (x, y) != self.__moved_to and\
-                self.__stack.get_visible_child_name() == "wall":
-            self.corner.wake()
         self.__moved_to = (x, y)
 
     def __go_by_keys(self, yes):

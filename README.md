@@ -2,25 +2,25 @@
 
 Your music as a wall of covers. A music player for Linux. Short films show it moving: [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/).
 
-![A wall of record covers, with a line across the top that shows the songs that play one after another](docs/wall.jpg)
+![Record covers all around, on the inside of a sphere, and at the right side the line of songs that play one after another](docs/sphere.jpg)
 
-Point at a cover and it grows a little; click it and it plays, with its songs beside it. One line across the top shows what played, what plays now and everything that follows, each song as long as it lasts.
+Point at a cover and it grows a little; click it and it plays, with its songs beside it. One line shows what played, what plays now and everything that follows, each song as long as it lasts. It stands at the right side of the window, or lies across the top.
 
-| All around you | One big picture, laid from every cover | Sideways |
+| The wall | One big picture, laid from every cover | Sideways |
 | --- | --- | --- |
-| ![The covers on the inside of a sphere](docs/sphere.jpg) | ![Hundreds of small covers that together make one large cover](docs/picture.jpg) | ![The covers in rows that run to the side](docs/side.jpg) |
+| ![A wall of record covers](docs/wall.jpg) | ![Hundreds of small covers that together make one large cover](docs/picture.jpg) | ![The covers in rows that run to the side](docs/side.jpg) |
 
-No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, and for photographs of your artists, at Wikimedia Commons. The records in the pictures don't exist: they were drawn for these pictures.
+No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, for photographs of your artists, at Wikimedia Commons, and for news of a newer version, at GitHub. The records in the pictures don't exist: they were drawn for these pictures.
 
 ## Installing
 
 Linux Mint, Ubuntu, Debian: take `canzone_…_all.deb` from the [releases](../../releases) or from [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/), then
 
 ```bash
-sudo apt install ./canzone_1.1.0_all.deb
+sudo apt install ./canzone_1.2.0_all.deb
 ```
 
-It was made on Linux Mint 22.3 and has been tried only there so far. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
+It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
 
 Canzone for Android is on its way to Google Play. It is a program of its own, and its code is not in here.
 

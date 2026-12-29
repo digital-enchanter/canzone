@@ -9,7 +9,7 @@
     <name>Digital Enchanter</name>
   </developer>
   <description>
-    <p>Canzone hangs your music on a wall. Point at a cover and it grows a little, click it and it plays, with its songs right beside it. One line across the top shows what you played, what plays now and everything that follows, drawn to scale.</p>
+    <p>Canzone hangs your music on a wall. Point at a cover and it grows a little, click it and it plays, with its songs right beside it. One line shows what you played, what plays now and everything that follows, drawn to scale.</p>
     <ul>
       <li>A search that is always there and finds artists, albums and songs while you type</li>
       <li>The wall by name or by date, with a card for every letter or month</li>
@@ -30,16 +30,16 @@
   <url type="contact">https://digitalenchanter.org/apps/canzone/#contact</url>
   <screenshots>
     <screenshot type="default">
-      <caption>The wall, with the line across the top</caption>
+      <caption>All around you, with the line of songs at the side</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/sphere.jpg</image>
+    </screenshot>
+    <screenshot>
+      <caption>The wall</caption>
       <image>https://digitalenchanter.org/apps/canzone/media/wall.jpg</image>
     </screenshot>
     <screenshot>
       <caption>On shelves, with a card for every letter</caption>
       <image>https://digitalenchanter.org/apps/canzone/media/shelves.jpg</image>
-    </screenshot>
-    <screenshot>
-      <caption>All around you</caption>
-      <image>https://digitalenchanter.org/apps/canzone/media/sphere.jpg</image>
     </screenshot>
     <screenshot>
       <caption>The cover that plays, made of all covers</caption>
@@ -56,6 +56,18 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-29">
+      <description>
+        <ul>
+          <li>The line can stand upright at the right side of the window</li>
+          <li>The covers are as large in every layout, or each keeps its own size</li>
+          <li>The tool for layouts, size and order folds into one small button</li>
+          <li>The preferences are in eight parts, and what changes the look is chosen by its picture</li>
+          <li>It can tell when there is a new version, if you switch that on</li>
+          <li>With "Start where I left off" switched on, the window lost track of the songs after a minute of music. It doesn't any more</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-28">
       <description>
         <p>The wall got shelves, an order and colours.</p>

@@ -1,3 +1,23 @@
+canzone (1.2.0) unstable; urgency=medium
+
+  * The line can stand upright at the right side of the window: a wide screen
+    has more room there. That is how it looks now, with the mark in the middle
+    and the covers all around, unless you chose otherwise (Preferences, The
+    line; the shapes are in the tool on the wall).
+  * The covers are as large in every layout; or each keeps its own size.
+  * The tool for layouts, size and order folds into one small button, and
+    stays as it was left.
+  * The preferences are in eight parts, named at the left, and what changes
+    the look is chosen by its picture.
+  * It can tell when there is a new version, if you switch that on. GitHub is
+    asked once a day at most, and nothing is installed by itself.
+  * With "Start where I left off" switched on, the window lost track of the
+    songs after a minute of music. It doesn't any more.
+  * It names the piece that reads its icons (librsvg2-common): where that was
+    missing, it didn't start. Tried on Debian 13 and Ubuntu 22.04 and 26.04.
+
+ -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+
 canzone (1.1.0) unstable; urgency=medium
 
   * The wall by name or by date, with a card for every letter or month, and
@@ -13,7 +33,7 @@ canzone (1.1.0) unstable; urgency=medium
   * Photographs of your artists from Wikimedia Commons, only if you say yes.
   * Needs far less memory, and a long list of faults is mended.
 
- -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+ -- Digital Enchanter <contact@digitalenchanter.org>  Mon, 28 Dec 2026 21:32:51 +0000
 
 canzone (1.0.0) unstable; urgency=medium
 

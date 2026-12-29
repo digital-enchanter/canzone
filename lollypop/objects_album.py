@@ -42,8 +42,8 @@ class Disc:
 
     # Used by pickle
     def __getstate__(self):
-        self.db = None
-        return self.__dict__
+        # Written down while it plays: it must go on knowing its library
+        return dict(self.__dict__, db=None)
 
     def __setstate__(self, d):
         self.__dict__.update(d)
@@ -158,8 +158,8 @@ class Album(Base):
 
     # Used by pickle
     def __getstate__(self):
-        self.db = None
-        return self.__dict__
+        # Written down while it plays: it must go on knowing its library
+        return dict(self.__dict__, db=None)
 
     def __setstate__(self, d):
         self.__dict__.update(d)

@@ -15,7 +15,8 @@ from gi.repository import (Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango,
                            PangoCairo)
 
 from collections import OrderedDict, deque
-from math import cos, degrees, exp, log, pi, radians, sin, sqrt, tan
+from math import (
+    atan, cos, degrees, exp, log, pi, radians, sin, sqrt, tan)
 from threading import Condition, Thread
 from time import sleep
 
@@ -48,6 +49,8 @@ FOCAL = 1 / tan(radians(50) / 2)
 GROWS = GROWN / REST - 1
 (NEAR, FAR) = (26, 96)          # degrees seen in the sphere, up and down
 HIGH = 104            # px of the slider in the tool
+(LARGE, SMALL) = (320, 130)     # its ends: from one cover to the next, px
+FEW = 9               # fewer covers than that hang flat, whatever the shape
 
 
 class OnChip(Gtk.GLArea):
@@ -300,6 +303,7 @@ class Space(Gtk.Overlay):
         self.__is_playing = False
         self.__look_at = 0
         # The shape, and the way from the one before
+        self.__few = False
         self.__from = self.__to = WALL
         self.__since = 0
         self.__waits = None
@@ -394,14 +398,19 @@ class Space(Gtk.Overlay):
             return True
         if shape != WALL and not self.__make_screen():
             return False
-        if shape != WALL and not self.__usable:
-            # A page that is no wall of covers: with the next one
+        if shape != WALL and (not self.__usable or self.__few):
+            # A page that is no wall of covers, or has too few of them: with
+            # the next one
             (self.__from, self.__to) = (shape, shape)
             self.emit("changed")
             return True
+        if shape == WALL:
+            self.__take_size(WALL)
         if not self.__active:
             self.__canvas.close_opened()
             self.__hang()
+        if self.__to != shape:
+            self.__take_size(shape)
         self.__waits = shape
         self.__touched = now()
         # Whoever switched movements off for the desktop gets none here
@@ -470,6 +479,75 @@ class Space(Gtk.Overlay):
             self.__zoom_to = self.__most_zoom ** (1 - value)
             self.__anchor = None
         self.__start()
+
+    @property
+    def pitch(self):
+        """
+            How large the covers are here, measured as on the wall: from one
+            to the next. In the big picture that says nothing: it is one
+            only as long as all of it is seen
+            @return float/None
+        """
+        if self.__to == SIDE:
+            return self.__high / max(1, self.__rows_to)
+        elif self.__to == SPHERE and self.__sphere is not None:
+            return tan(self.__sphere.step / 2) * self.__high /\
+                tan(radians(self.__view_to) / 2)
+        return None
+
+    def set_pitch(self, pitch):
+        """
+            Show the covers as large as that, or as nearly as it goes here
+            @param pitch as float => see pitch
+        """
+        self.__touched = now()
+        if self.__to == SIDE:
+            self.__set_rows(self.__rows_for(pitch))
+        elif self.__to == SPHERE:
+            self.__see(self.__view_for(pitch))
+        self.__start()
+
+    @property
+    def is_one_size(self):
+        """
+            True if the covers are as large in every shape
+            @return bool
+        """
+        return App().settings.get_value("one-size").get_boolean()
+
+    def __rows_for(self, pitch):
+        return round(self.__high / max(1, pitch))
+
+    def __view_for(self, pitch):
+        return degrees(2 * atan(tan(self.__sphere.step / 2) * self.__high /
+                                max(1, pitch)))
+
+    def __keep_size(self):
+        """
+            Somebody came nearer here, or went back: so large the covers are
+            everywhere now
+        """
+        pitch = self.pitch
+        if pitch is not None and self.is_one_size:
+            App().settings.set_value("cover-pitch", GLib.Variant(
+                "i", round(max(110, min(420, pitch)))))
+
+    def __take_size(self, shape):
+        """
+            Hang the covers as large as they are elsewhere, before they come
+            @param shape as int
+        """
+        if not self.is_one_size or self.__sphere is None:
+            return
+        pitch = App().settings.get_value("cover-pitch").get_int32()
+        if shape == SIDE:
+            self.__rows = self.__rows_to = max(2, min(
+                self.__most_rows, self.__rows_for(pitch)))
+        elif shape == SPHERE:
+            self.__wished = max(self.__near, min(FAR, self.__view_for(pitch)))
+            self.__view = self.__view_to = min(self.__wished, self.__far)
+        elif shape == WALL:
+            self.__canvas.set_pitch(pitch)
 
     def set_playing(self, album_id, track_id, is_playing):
         """
@@ -569,6 +647,7 @@ class Space(Gtk.Overlay):
                 self.__set_rows(self.__rows_to +
                                 (1 if self.__steps > 0 else -1))
                 self.__steps = 0
+                self.__keep_size()
                 self.emit("changed")
         elif self.__to == SIDE:
             at = self.__side if self.__side_to is None else self.__side_to
@@ -585,6 +664,7 @@ class Space(Gtk.Overlay):
         elif self.__to == SPHERE:
             self.__see(self.__view_to + dy * (1.2 if fingers else 5))
             self.__turn(dx * 0.1, 0)
+            self.__keep_size()
             self.emit("changed")
         elif self.__to == PICTURE:
             self.__zoom_at(x, y, (1.06 if fingers else 1.28) ** -dy)
@@ -675,10 +755,13 @@ class Space(Gtk.Overlay):
         """
             The wall got other covers
         """
-        self.__usable = not self.__canvas.heads and any(
-            t.kind != "mark" for t in self.__canvas.tiles)
+        covers = sum(1 for t in self.__canvas.tiles if t.kind != "mark")
+        self.__usable = not self.__canvas.heads and covers > 0
+        # So few make no sphere: they hang flat, and the shape waits for the
+        # next page
+        self.__few = covers < FEW
         shape = self.__waits if self.__waits is not None else self.__to
-        if shape == WALL or not self.__usable:
+        if shape == WALL or not self.__usable or self.__few:
             if self.__active:
                 self.__waits = None
                 self.__from = self.__to = shape
@@ -789,6 +872,8 @@ class Space(Gtk.Overlay):
             self.__signs else None
         self.__reach = reach(self.__hangs, self.__sphere)
         self.__view = self.__view_to = min(self.__wished, self.__far)
+        self.__take_size(SPHERE)
+        self.__take_size(SIDE)
         self.__pitch = self.__tilt(self.__pitch)
         self.__shown = [0.0] * count
         self.__fine = [0.0] * count
@@ -1288,6 +1373,16 @@ class Space(Gtk.Overlay):
         return (yaw, self.__tilt(pitch))
 
     @property
+    def __near(self):
+        """
+            How near one comes: as large as covers get on the wall, if they
+            are as large everywhere
+            @return float => degrees, up and down
+        """
+        return min(NEAR, self.__view_for(LARGE * 1.1)) if self.is_one_size\
+            else NEAR
+
+    @property
     def __far(self):
         """
             How much can be seen of the sphere at most: with few covers not
@@ -1301,7 +1396,8 @@ class Space(Gtk.Overlay):
             Come nearer in the sphere, or go back
             @param view as float => degrees
         """
-        self.__view_to = self.__wished = max(NEAR, min(self.__far, view))
+        self.__view_to = self.__wished = max(self.__near, min(
+            self.__far, view))
 
     def __tilt(self, pitch):
         """
@@ -1870,6 +1966,7 @@ class Space(Gtk.Overlay):
             self.__zoom_to = max(1, min(self.__most_zoom, zoom * much))
         elif self.__to == SIDE:
             self.__set_rows(round(rows / much))
+        self.__keep_size()
         self.emit("changed")
         self.__start()
 
@@ -1886,6 +1983,8 @@ class Space(Gtk.Overlay):
                 (self.__wide, self.__high):
             return
         (self.__wide, self.__high) = (allocation.width, allocation.height)
+        if self.__to in (SIDE, SPHERE):
+            self.__take_size(self.__to)
         self.__side = self.__in_side(self.__side)
         if self.__to == PICTURE:
             self.__compose()
@@ -1894,13 +1993,14 @@ class Space(Gtk.Overlay):
 
 class Corner(Gtk.Revealer):
     """
-        The tool at the right edge, as on the phone: how the covers hang,
-        how large they are, and in which order. It comes with the mouse and
-        goes when it rests
+        The tool in the lower right corner: how the covers hang, how large
+        they are, and in which order. It stands at the right edge; beside a
+        line that stands there itself it lies along the bottom. An arrow
+        folds it into one small button that shows how the covers hang, and
+        it stays as somebody left it
     """
-    REST = 2600
     __gsignals__ = {
-        # "shelves", an order, or "settings"
+        # "wall", "shelves", or an order
         "wanted": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -1913,27 +2013,21 @@ class Corner(Gtk.Revealer):
         Gtk.Revealer.__init__(self)
         self.__space = space
         self.__canvas = canvas
-        self.__rest_id = None
-        self.__since = 0
         self.__quiet = False
-        self.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.__lies = False
+        # The keyboard asked for it while it was folded: only for so long
+        self.__lent = False
         self.set_transition_duration(180)
         self.__order = None
         self.__orders = ()
         self.__shelved = None
-        self.set_halign(Gtk.Align.END)
-        self.set_valign(Gtk.Align.END)
-        # Clear of the scrollbar
-        self.set_margin_end(14)
-        self.set_margin_bottom(14)
         self.__box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
         self.__box.get_style_context().add_class("corner")
-        # In a low window it lies in two columns
+        # In a low window it stands in two columns
         self.__ends = []
         self.__parts = [Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
                         for i in range(2)]
         for part in self.__parts:
-            part.set_valign(Gtk.Align.END)
             self.__box.add(part)
         (box, rest) = self.__parts
         self.__buttons = {}
@@ -1944,35 +2038,28 @@ class Corner(Gtk.Revealer):
                 ("sphere", "All around you: drag to turn it"),
                 ("picture", "One big picture: what plays, made of all "
                             "covers")):
-            button = IconButton(name if name == "shelves" else
-                                "shape-" + name, tip, 20, chosen=True)
+            button = IconButton(self.__icon_of(name), tip, 20, chosen=True)
             button.connect("clicked", self.__on_clicked, name)
             box.add(button)
             self.__buttons[name] = button
         self.__scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL,
                                                 0, 1, 0.02)
         self.__scale.set_draw_value(False)
-        self.__scale.set_size_request(-1, HIGH)
-        self.__scale.set_halign(Gtk.Align.CENTER)
-        self.__scale.set_margin_top(4)
-        self.__scale.set_margin_bottom(4)
         self.__scale.set_tooltip_text("Large covers, or many")
         self.__scale.get_accessible().set_name("How many covers")
         self.__scale.get_style_context().add_class("volume")
         self.__scale.connect("value-changed", self.__on_scale)
         self.__scale.connect("button-release-event", lambda *x:
-                             GLib.idle_add(self.__give_keys_back) and False)
+                             GLib.idle_add(self.__on_scaled) and False)
         for part in ("few", self.__scale, "many"):
             if isinstance(part, str):
                 part = Gtk.Image.new_from_surface(icon(
                     part, 18, TEXT2, self.get_scale_factor()))
-                part.set_margin_top(6)
-                part.set_margin_bottom(4)
                 part.set_no_show_all(True)
                 part.show()
                 self.__ends.append(part)
             rest.add(part)
-        # By name and by date, one under the other: the one that counts is
+        # By name and by date, one beside the other: the one that counts is
         # light, and pressed again it turns round
         self.__ways = []
         for way in WAYS:
@@ -1981,22 +2068,104 @@ class Corner(Gtk.Revealer):
             button.connect("clicked", self.__on_way, way)
             rest.add(button)
             self.__ways.append((way, button))
-        gear = IconButton("settings", "Preferences", 20)
-        gear.connect("clicked", lambda x: self.emit("wanted", "settings"))
-        rest.add(gear)
+        self.__fold = IconButton("down", "Fold this away", 20)
+        self.__fold.connect("clicked", lambda x: self.fold(True))
+        rest.add(self.__fold)
         self.add(self.__box)
         self.__box.show_all()
+        # What is left of it, for the window to lay in the same corner
+        self.handle = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        self.handle.get_style_context().add_class("corner")
+        self.handle.get_style_context().add_class("folded")
+        self.__unfold = IconButton("shape-wall", "Layouts, size and order",
+                                   20)
+        self.__unfold.connect("clicked", lambda x: self.fold(False))
+        self.__unfold.show()
+        self.handle.add(self.__unfold)
+        for widget in (self, self.handle):
+            widget.set_halign(Gtk.Align.END)
+            widget.set_valign(Gtk.Align.END)
+            # Clear of the scrollbar
+            widget.set_margin_end(14)
+            widget.set_margin_bottom(14)
+            # Out of sight it takes no part in the window's sums
+            widget.set_no_show_all(True)
         # The mouse rests here after a press on a button: the wheel goes on
         # working. Over the slider it moves the slider
         self.add_events(Gdk.EventMask.SCROLL_MASK |
                         Gdk.EventMask.SMOOTH_SCROLL_MASK)
         self.connect("scroll-event", self.__on_scroll)
-        # Out of sight it takes no part in the window's sums
-        self.set_no_show_all(True)
-        self.connect("notify::child-revealed", lambda *x: None if
-                     self.get_reveal_child() else self.hide())
+        self.connect("notify::child-revealed", self.__on_revealed)
+        self.connect("parent-set", self.__on_parent)
+        self.__around = None
         space.connect("changed", lambda x: self.update())
+        self.lie(False)
+
+    def lie(self, yes):
+        """
+            Along the bottom, or at the right edge
+            @param yes as bool
+        """
+        self.__lies = yes
+        along = Gtk.Orientation.HORIZONTAL if yes else\
+            Gtk.Orientation.VERTICAL
+        self.set_transition_type(
+            Gtk.RevealerTransitionType.SLIDE_LEFT if yes else
+            Gtk.RevealerTransitionType.SLIDE_UP)
+        self.__box.set_orientation(along)
+        for part in self.__parts:
+            part.set_orientation(along)
+            part.set_halign(Gtk.Align.END)
+            part.set_valign(Gtk.Align.END)
+        self.__scale.set_orientation(along)
+        self.__scale.set_halign(Gtk.Align.CENTER)
+        self.__scale.set_valign(Gtk.Align.CENTER)
+        (far, near) = (0, 4) if yes else (4, 0)
+        self.__scale.set_margin_top(far)
+        self.__scale.set_margin_bottom(far)
+        self.__scale.set_margin_start(near)
+        self.__scale.set_margin_end(near)
+        for part in self.__ends:
+            part.set_margin_top(0 if yes else 6)
+            part.set_margin_bottom(0 if yes else 4)
+            part.set_margin_start(6 if yes else 0)
+            part.set_margin_end(4 if yes else 0)
+        self.__fold.set_icon("forward" if yes else "down")
+        context = self.__box.get_style_context()
+        (context.add_class if yes else context.remove_class)("lies")
         self.update()
+
+    @property
+    def is_folded(self):
+        """
+            True if only its small button is left
+            @return bool
+        """
+        return App().settings.get_value("tool-folded").get_boolean() and\
+            not self.__lent
+
+    def fold(self, yes):
+        """
+            Fold it away, or open it
+            @param yes as bool
+        """
+        self.__lent = False
+        App().settings.set_value("tool-folded", GLib.Variant("b", yes))
+        self.__give_keys_back()
+        self.wake()
+
+    def point_out(self, keys):
+        """
+            Somebody asks where this is: it opens, and a ring of light around
+            it goes out
+            @param keys as bool => they came with the keyboard: it goes along
+        """
+        self.fold(False)
+        context = self.__box.get_style_context()
+        context.add_class("here")
+        GLib.timeout_add(2500, lambda: context.remove_class("here"))
+        if keys:
+            self.take_keys()
 
     def show_order(self, order, orders, shelved):
         """
@@ -2008,6 +2177,9 @@ class Corner(Gtk.Revealer):
         (self.__order, self.__orders, self.__shelved) = (order, orders,
                                                          shelved)
         self.update()
+
+    def __icon_of(self, name):
+        return name if name == "shelves" else "shape-" + name
 
     def __on_way(self, button, way):
         both = [o for o in way if o in self.__orders]
@@ -2022,13 +2194,13 @@ class Corner(Gtk.Revealer):
             Show which shape it is, how many covers, and their order
         """
         shape = self.__space.shape
-        if not self.__space.is_usable:
-            self.set_reveal_child(False)
         for (name, button) in self.__buttons.items():
             button.set_on(name == shape and not (
                 name == "wall" and self.__shelved) or
                 name == "shelves" and shape == "wall" and
                 bool(self.__shelved))
+            if button.is_on:
+                self.__unfold.set_icon(self.__icon_of(name))
         self.__buttons["shelves"].set_visible(self.__order is not None)
         for (way, button) in self.__ways:
             both = [o for o in way if o in self.__orders]
@@ -2044,51 +2216,121 @@ class Corner(Gtk.Revealer):
                 button.set_tooltip_text(says)
                 button.get_accessible().set_name(says)
         self.__quiet = True
-        self.__scale.set_value(
-            1 - (self.__canvas.wanted_pitch - 130) / 190
-            if shape == "wall" else self.__space.size)
+        pitch = self.__pitch
+        self.__scale.set_value(self.__space.size if pitch is None else
+                               (LARGE - pitch) / (LARGE - SMALL))
         self.__quiet = False
+        self.wake()
+
+    @property
+    def __pitch(self):
+        """
+            What the slider stands for: how large the covers are, wherever
+            that is the same
+            @return float/None => None: only this shape knows
+        """
+        if self.__space.shape == "wall" or not self.__space.is_shown and\
+                self.__space.shape != "picture":
+            return self.__canvas.wanted_pitch
+        return self.__space.pitch if self.__space.is_one_size else None
 
     def wake(self):
         """
-            The mouse moved
+            Be there where a wall is, whole or folded
         """
-        if not self.__space.is_usable:
-            self.set_reveal_child(False)
+        if self.__lent and not self.has_keys:
+            self.__lent = False
+        there = self.__space.is_usable
+        folded = self.is_folded
+        if not there or folded:
+            if self.get_reveal_child():
+                # Only a tool that is folded moves: another page is there
+                # at once
+                self.set_reveal_child(False)
+            if not there or not self.get_mapped():
+                self.hide()
+        self.handle.set_visible(there and folded and not self.get_visible())
+        if there and not folded:
+            self.show()
+            self.__fit()
+            self.set_reveal_child(True)
+
+    def __fit(self):
+        """
+            Whole, or in two columns, or without what isn't needed
+        """
+        over = self.get_parent()
+        if over is None:
             return
-        self.__since = now()
-        self.show()
-        # Whole, or in two columns, or in those without what isn't needed
-        room = self.get_parent().get_allocated_height() - 44
+        (wide, high) = (over.get_allocated_width() - 44,
+                        over.get_allocated_height() - 44)
         for part in self.__ends:
             part.show()
-        self.__scale.set_size_request(-1, HIGH)
-        high = [part.get_preferred_height()[1] for part in self.__parts]
-        self.__box.set_orientation(Gtk.Orientation.HORIZONTAL if room <
-                                   sum(high) else Gtk.Orientation.VERTICAL)
-        if room < max(high):
+        self.__pull(HIGH)
+        if self.__lies:
+            need = sum(part.get_preferred_width()[1]
+                       for part in self.__parts)
+            if 200 < wide < need:
+                for part in self.__ends:
+                    part.hide()
+                self.__pull(max(40, HIGH - 60 - (need - wide)))
+            return
+        needs = [part.get_preferred_height()[1] for part in self.__parts]
+        self.__box.set_orientation(Gtk.Orientation.HORIZONTAL if high <
+                                   sum(needs) else Gtk.Orientation.VERTICAL)
+        if high < max(needs):
             for part in self.__ends:
                 part.hide()
-            self.__scale.set_size_request(-1, max(40, HIGH - 60 - (
-                max(high) - room)))
-        self.set_reveal_child(True)
-        if self.__rest_id is None:
-            self.__rest_id = GLib.timeout_add(300, self.__on_rest)
+            self.__pull(max(40, HIGH - 60 - (max(needs) - high)))
+
+    def __on_parent(self, *ignore):
+        """
+            It lies over the wall: when that gets another size, it may not
+            fit any more
+        """
+        over = self.get_parent()
+        if over is None:
+            return
+
+        def on_size(widget, allocation):
+            around = (allocation.width, allocation.height)
+            if around != self.__around:
+                self.__around = around
+                GLib.idle_add(lambda: self.wake() and False)
+        over.connect("size-allocate", on_size)
+
+    def __pull(self, long):
+        self.__scale.set_size_request(*((long, -1) if self.__lies else
+                                        (-1, long)))
+
+    def __on_revealed(self, *ignore):
+        if not self.get_reveal_child():
+            self.hide()
+            self.wake()
 
     def __give_keys_back(self):
         """
-            Whoever pulled the slider with the mouse doesn't mean to go on
-            with the keyboard there
+            Whoever used the mouse here doesn't mean to go on with the
+            keyboard
         """
         self.__canvas.grab_focus()
         return False
 
+    def __on_scaled(self):
+        # Where it could go no further the slider comes back to what is seen
+        self.update()
+        return self.__give_keys_back()
+
     def take_keys(self):
         """
-            The keyboard asks for the tool: it comes, and its first button
+            The keyboard asks for the tool: it opens, and its first button
             that is on has the keys. Tab goes on, Escape gives them back
         """
-        self.wake()
+        self.__lent = App().settings.get_value("tool-folded").get_boolean()
+        self.handle.hide()
+        self.show()
+        self.__fit()
+        self.set_reveal_child(True)
         for button in self.__buttons.values():
             if button.is_on and button.get_visible():
                 button.grab_focus()
@@ -2111,25 +2353,22 @@ class Corner(Gtk.Revealer):
         return self.__scale
 
     @property
+    def arrows(self):
+        """
+            For tests
+            @return (IconButton, IconButton) => folds it, opens it
+        """
+        return (self.__fold, self.__unfold)
+
+    @property
     def has_keys(self):
         """
             True if the keyboard is in here
             @return bool
         """
-        focus = self.get_toplevel().get_focus()
+        focus = self.get_toplevel().get_focus()\
+            if isinstance(self.get_toplevel(), Gtk.Window) else None
         return focus is not None and focus.is_ancestor(self)
-
-    def __on_rest(self):
-        inside = self.__box.get_state_flags() & Gtk.StateFlags.PRELIGHT or\
-            any(b.get_state_flags() & (Gtk.StateFlags.PRELIGHT |
-                                       Gtk.StateFlags.ACTIVE)
-                for b in list(self.__buttons.values()) + [self.__scale]) or\
-            self.has_keys
-        if inside or now() - self.__since < self.REST:
-            return True
-        self.__rest_id = None
-        self.set_reveal_child(False)
-        return False
 
     def __on_clicked(self, button, name):
         if name in ("wall", "shelves"):
@@ -2152,7 +2391,6 @@ class Corner(Gtk.Revealer):
         self.update()
 
     def __on_scroll(self, widget, event):
-        self.wake()
         (self.__space if self.__space.is_shown else
          self.__canvas).turn_wheel(event)
         return True
@@ -2160,14 +2398,18 @@ class Corner(Gtk.Revealer):
     def __on_scale(self, scale):
         if self.__quiet:
             return
-        self.wake()
         value = scale.get_value()
-        if self.__space.shape == "wall":
-            pitch = round((130 + (1 - value) * 190) / 2) * 2
-            self.__canvas.set_pitch(pitch)
-            App().settings.set_value("cover-pitch", GLib.Variant("i", pitch))
-        else:
+        if self.__pitch is None:
             self.__space.set_size(value)
+            return
+        pitch = round((LARGE - value * (LARGE - SMALL)) / 2) * 2
+        if self.__space.is_shown:
+            self.__space.set_pitch(pitch)
+            # As large as it could be made here
+            pitch = round(self.__space.pitch)
+        else:
+            self.__canvas.set_pitch(pitch)
+        App().settings.set_value("cover-pitch", GLib.Variant("i", pitch))
 
 
 def pyramid(pixbuf, side):

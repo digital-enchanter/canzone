@@ -359,8 +359,33 @@
             <summary>How large the covers hang on the wall</summary>
             <description>From one cover to the next, in pixels.</description>
         </key>
+        <key type="b" name="tell-news">
+            <default>false</default>
+            <summary>Tell me when there is a new version</summary>
+            <description>GitHub is asked once a day at most. Nothing is downloaded or installed.</description>
+        </key>
+        <key type="x" name="news-asked">
+            <default>0</default>
+            <summary>When that was asked last</summary>
+            <description>Seconds since 1970.</description>
+        </key>
+        <key type="s" name="news-told">
+            <default>''</default>
+            <summary>The version that was told already</summary>
+            <description>It isn't told twice.</description>
+        </key>
+        <key type="b" name="one-size">
+            <default>true</default>
+            <summary>The covers are as large in every layout</summary>
+            <description>Otherwise each layout keeps a size of its own. The big picture always does: it is one only when all of it is seen.</description>
+        </key>
+        <key type="b" name="tool-folded">
+            <default>false</default>
+            <summary>The tool for layouts, size and order is folded</summary>
+            <description>Into one small button in the lower right corner.</description>
+        </key>
         <key type="s" name="wall-shape">
-            <default>'wall'</default>
+            <default>'sphere'</default>
             <summary>How the covers hang</summary>
             <description>"wall", "side", "sphere" or "picture".</description>
         </key>
@@ -414,8 +439,17 @@
             <summary>Letters as large as a cover</summary>
             <description>Otherwise a thin strip before the covers. On shelves they are always thin.</description>
         </key>
+        <key type="s" name="line-side">
+            <choices>
+                <choice value="top"/>
+                <choice value="right"/>
+            </choices>
+            <default>"right"</default>
+            <summary>Where the line is</summary>
+            <description>Across the top of the window, or upright at its right side: a wide screen has more room there.</description>
+        </key>
         <key type="b" name="line-centred">
-            <default>false</default>
+            <default>true</default>
             <summary>The songs move under the mark</summary>
             <description>The white mark stays in the middle of the line, with play and pause on it, and the songs go by under it. Otherwise the mark moves along the songs.</description>
         </key>

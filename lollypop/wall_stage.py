@@ -62,15 +62,17 @@ class Stage(Gtk.DrawingArea):
         "fullscreen": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
-    def __init__(self, library, bars):
+    def __init__(self, library, bars, side):
         """
             Init stage
             @param library as Library
             @param bars as callable => how high the bars at the top are
+            @param side as callable => how wide the line at the side is
         """
         Gtk.DrawingArea.__init__(self)
         self.__library = library
         self.__bars = bars
+        self.__side = side
         self.__is_open = False
         self.__rolled = (0, 0, 0)
         self.__top = (0, 0, 0)
@@ -201,7 +203,8 @@ class Stage(Gtk.DrawingArea):
         top = self.__value(self.__top, BARS_MS)
         rolled = self.__value(self.__rolled, ROLL_MS if self.__is_open
                               else BACK_MS)
-        return (0, round(top), w, max(1, round((h - top) * rolled)))
+        return (0, round(top), max(1, w - self.__aside(top)),
+                max(1, round((h - top) * rolled)))
 
     @property
     def is_open(self):
@@ -226,6 +229,14 @@ class Stage(Gtk.DrawingArea):
             @return [Layer]
         """
         return self.__layers
+
+    def __aside(self, top):
+        """
+            What stands at the side comes and goes with the bars at the top
+            @param top as float => how much of the bars can be seen
+            @return int => so much of it at the right
+        """
+        return round(self.__side() * min(1, top / max(1, *self.__top[:2])))
 
 #######################
 # PRIVATE: PICTURES   #
@@ -448,7 +459,7 @@ class Stage(Gtk.DrawingArea):
             speaks = max(0, min(1, (WORDS + 600 - (time - max(
                 self.__words_since, self.__awake))) / 600))
             self.__draw_words(cr, self.__layers[-1], w, h, top, speaks)
-        self.__draw_buttons(cr, w, h, shade)
+        self.__draw_buttons(cr, w - self.__aside(top), h, shade)
         self.__draw_flash(cr, w, h, top, time)
 
     def __cover_box(self, layer, w, h, top):

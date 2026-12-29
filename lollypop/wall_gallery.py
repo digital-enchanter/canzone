@@ -227,13 +227,16 @@ def cover_for(lookup, wish):
 
 class Offer(Gtk.Box):
     """
-        Asks once, at the lower edge of the wall
+        Says or asks something once, at the lower edge of the wall
     """
 
-    def __init__(self, missing, done):
+    def __init__(self, title, about, no, yes, done):
         """
             Init offer
-            @param missing as int => artists without a picture
+            @param title as str
+            @param about as str
+            @param no as str
+            @param yes as str
             @param done as function => (bool)
         """
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.HORIZONTAL,
@@ -243,27 +246,38 @@ class Offer(Gtk.Box):
         self.set_valign(Gtk.Align.END)
         self.set_margin_bottom(26)
         words = Gtk.Box.new(Gtk.Orientation.VERTICAL, 3)
-        title = Gtk.Label(label="Pictures of your artists?", xalign=0)
+        title = Gtk.Label(label=title, xalign=0)
         title.get_style_context().add_class("setting")
-        about = Gtk.Label(
-            label="%s have none yet. Canzone can look for them in the "
-            "background, while it is open: MusicBrainz is asked with an "
-            "artist's name and a song or two, and the pictures come from "
-            "Wikimedia Commons, %s at most." % (
-                "%d artists" % missing, size_of(missing)),
-            xalign=0, wrap=True, max_width_chars=56)
+        about = Gtk.Label(label=about, xalign=0, wrap=True,
+                          max_width_chars=56)
         about.get_style_context().add_class("about")
         words.add(title)
         words.add(about)
         self.add(words)
-        for (text, yes) in (("Not now", False), ("Look for them", True)):
+        for (text, answer) in ((no, False), (yes, True)):
             button = Gtk.Button.new_with_label(text)
             button.set_valign(Gtk.Align.CENTER)
             button.get_style_context().add_class("pill")
-            if yes:
+            if answer:
                 button.get_style_context().add_class("first")
-            button.connect("clicked", lambda x, y=yes: done(y))
+            button.connect("clicked", lambda x, y=answer: done(y))
             self.add(button)
+
+
+def pictures_offer(missing, done):
+    """
+        Pictures of the artists are a big download
+        @param missing as int => artists without a picture
+        @param done as function => (bool)
+        @return Offer
+    """
+    return Offer("Pictures of your artists?",
+                 "%d artists have none yet. Canzone can look for them in the "
+                 "background, while it is open: MusicBrainz is asked with an "
+                 "artist's name and a song or two, and the pictures come from "
+                 "Wikimedia Commons, %s at most." % (
+                     missing, size_of(missing)),
+                 "Not now", "Look for them", done)
 
 
 def size_of(missing):

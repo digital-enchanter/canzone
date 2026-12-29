@@ -366,6 +366,8 @@ class MissingPage(Gtk.ScrolledWindow):
         "renewed": (GObject.SignalFlags.RUN_FIRST, None,
                     (GObject.TYPE_PYOBJECT,)),
         "back": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # Where it is switched on
+        "internet": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, library, covers, search):
@@ -449,6 +451,8 @@ class MissingPage(Gtk.ScrolledWindow):
             return False
         self.__about.set_text("The internet is switched off in the "
                               "preferences, so nobody can be asked.")
+        self.__take.hide()
+        self.__other.set_label("Go to the switch")
         return True
 
     def show_one(self, tile, rows):
@@ -635,7 +639,9 @@ class MissingPage(Gtk.ScrolledWindow):
         self.take([p for p in self.search.proposals if p.is_ticked])
 
     def __on_other(self, button):
-        if self.__single is None and self.search.is_running:
+        if button.get_label() == "Go to the switch":
+            self.emit("internet")
+        elif self.__single is None and self.search.is_running:
             self.search.stop()
         elif self.__single is None and self.__undo is not None:
             self.undo()

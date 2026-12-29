@@ -28,7 +28,7 @@ from math import pi  # noqa: E402
 # bus by (dev/install-menu.sh reads both). The library's folder: define.py
 NAME = "Canzone"
 IDENTITY = "org.digitalenchanter.Canzone"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HOME = "https://digitalenchanter.org/apps/canzone/"
 # How it introduces itself to the encyclopaedias it asks
 AGENT = "%s/%s ( %s )" % (NAME, VERSION, HOME)
@@ -57,8 +57,15 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall headerbar button.titlebutton:hover { color: #ffffff; }
 .wall .corner { background-color: rgba(18, 20, 24, 0.90);
   border-radius: 24px; padding: 6px 2px; }
+.wall .corner.lies { padding: 2px 6px; }
 .wall .corner button.icon { min-width: 36px; min-height: 36px;
   margin: 2px 4px; }
+.wall .corner.lies button.icon { margin: 4px 2px; }
+.wall .corner.folded { padding: 2px 0; opacity: 0.72; }
+.wall .corner.folded:hover { opacity: 1; }
+@keyframes here { from { box-shadow: inset 0 0 0 3px #eef0f3; }
+  to { box-shadow: inset 0 0 0 3px rgba(238, 240, 243, 0); } }
+.wall .corner.here { animation: here 2200ms ease-in 1; }
 .wall .corner scale.volume highlight { background: #4a4f58; }
 .wall button.icon { background: none; background-image: none; border: 0;
   border-radius: 6px; box-shadow: none; padding: 0; min-width: 44px;
@@ -108,11 +115,11 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
   background-image: none; border: 0;
   border-radius: 19px; box-shadow: none; color: #eef0f3; font-size: 14px;
   min-height: 38px; padding: 0 20px; text-shadow: none; }
-.wall button.pill:hover, .wall button.pill:focus {
+.wall button.pill:hover, .wall.keys button.pill:focus {
   background: rgba(255, 255, 255, 0.2); }
 .wall button.pill:disabled { color: #6a707a; }
 .wall button.pill.first { background: #eef0f3; color: #111316; }
-.wall button.pill.first:hover, .wall button.pill.first:focus {
+.wall button.pill.first:hover, .wall.keys button.pill.first:focus {
   background: #ffffff; }
 .wall button.pill.first:disabled { background: #4a4f58; color: #a9aeb7; }
 .wall button.pill:active { background: #4a4f58; color: #ffffff; }
@@ -122,7 +129,7 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
   border-radius: 14px; box-shadow: none; min-width: 48px; min-height: 28px;
   font-size: 1px; color: transparent; }
 .wall switch:checked { background: #eef0f3; }
-.wall switch:focus { box-shadow: 0 0 0 2px #7a808a; }
+.wall.keys switch:focus { box-shadow: 0 0 0 2px #7a808a; }
 .wall switch image { color: transparent; }
 .wall switch slider { background: #a9aeb7; background-image: none; border: 0;
   border-radius: 11px; box-shadow: none; min-width: 22px; min-height: 22px;
@@ -135,14 +142,58 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
   min-height: 38px; padding: 0 18px; text-shadow: none; }
 .wall .choice button:hover { color: #ffffff; }
 .wall .choice button:checked { background: #eef0f3; color: #111316; }
-.wall .choice button:focus { box-shadow: 0 0 0 2px #7a808a; }
+.wall.keys .choice button:focus { box-shadow: 0 0 0 2px #7a808a; }
 .wall button.letter { background: none; background-image: none;
   border: 2px solid transparent; border-radius: 8px; box-shadow: none;
-  color: #a9aeb7; font-size: 13px; padding: 6px 6px 4px; }
+  color: #a9aeb7; font-size: 13px; padding: 5px 5px 3px; }
 .wall button.letter:hover { background: rgba(255, 255, 255, 0.08);
   color: #eef0f3; }
 .wall button.letter:checked { border-color: #eef0f3; color: #eef0f3; }
-.wall button.letter:focus { background: rgba(255, 255, 255, 0.08); }
+.wall.keys button.letter:focus { background: rgba(255, 255, 255, 0.08); }
+.wall button.tile, .wall button.chapter, .wall button.swatch {
+  background: none; background-image: none; border: 0; box-shadow: none;
+  padding: 0; text-shadow: none; outline: none; }
+.wall button.tile .picture { background: #202329; border-radius: 16px; }
+.wall button.tile.small .picture { border-radius: 14px; }
+.wall button.tile:hover .picture { background: #2a2e36; }
+.wall button.tile:checked .picture { background: #eef0f3; }
+.wall.keys button.tile:focus .picture { box-shadow: 0 0 0 2px #7a808a; }
+.wall button.swatch { border-radius: 9px; }
+.wall button.swatch label { color: #a9aeb7; font-size: 13px; }
+.wall button.swatch:hover label, .wall button.swatch:checked label {
+  color: #eef0f3; }
+.wall.keys button.swatch:focus { box-shadow: 0 0 0 2px #7a808a; }
+.wall button.tile label { color: #a9aeb7; font-size: 14.5px; }
+.wall button.tile:hover label, .wall button.tile:checked label {
+  color: #eef0f3; }
+.wall button.tile.small label { font-size: 13.5px; }
+.wall button.chapter { border-radius: 13px; padding: 7px 10px 7px 8px; }
+.wall button.chapter:hover { background: rgba(255, 255, 255, 0.06); }
+.wall.keys button.chapter:focus { box-shadow: inset 0 0 0 2px #7a808a; }
+.wall button.chapter .sign { border-radius: 10px; }
+.wall button.chapter:checked .sign { background: #eef0f3; }
+.wall button.chapter .head { color: #cfd3d9; font-size: 15.5px; }
+.wall button.chapter:hover .head, .wall button.chapter:checked .head {
+  color: #ffffff; }
+.wall button.chapter .under { color: #7f8690; font-size: 12.5px; }
+.wall button.chapter:checked .under { color: #a9aeb7; }
+.wall .prefs .row { padding: 11px 0; }
+.wall .prefs .row.after { padding: 0 0 11px; }
+.wall .prefs label.setting { color: #eef0f3; font-size: 15.5px; }
+.wall .prefs label.setting.off { color: #a9aeb7; }
+.wall .prefs .large label.setting { font-size: 17px; }
+.wall .prefs label.about { font-size: 13.5px; }
+.wall label.lead { color: #a9aeb7; font-size: 14.5px; }
+.wall label.heading { color: #a9aeb7; font-size: 13.5px; }
+.wall label.note { color: #7f8690; font-size: 13.5px; }
+.wall .where { background: rgba(255, 255, 255, 0.05); border-radius: 14px;
+  padding: 8px 10px 8px 14px; }
+.wall .where label { color: #a9aeb7; font-size: 14.5px; }
+.wall .where button label { color: #eef0f3; }
+.wall .way { background: rgba(255, 255, 255, 0.08); border-radius: 10px; }
+.wall .needs:disabled { opacity: 0.4; }
+.wall .needs button.pill.first:disabled { background: #eef0f3;
+  color: #111316; }
 .wall .back { background-color: rgba(18, 20, 24, 0.82); border-radius: 19px; }
 .wall .back button.pill { padding: 0 18px 0 11px; }
 .wall flowboxchild { padding: 0; } .wall flowboxchild:hover {
@@ -213,6 +264,28 @@ ICONS = {
               '<path d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 '
               '7.800 0 0 1 0 11"/>',
     "close": '<path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/>',
+    # The parts of the preferences
+    "line": '<rect x="3" y="8.5" width="18" height="7" rx="1.2"/>'
+            '<path d="M9 4.500v15" stroke-width="2.2"/>',
+    "folder": '<path d="M3.500 6.500a1 1 0 0 1 1-1h4.700l2.300 2.700h8a1 1 0 '
+              '0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/>',
+    "folder-off": '<path d="M3.500 6.500a1 1 0 0 1 1-1h4.700l2.300 2.700h8a1 '
+                  '1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/>'
+                  '<path d="M4.500 20.500l15-16.500"/>',
+    "net": '<circle cx="12" cy="12" r="1.5" fill="COLOR"/><path d="M8.300 '
+           '8.300a5.200 5.200 0 0 0 0 7.400M15.700 8.300a5.200 5.200 0 0 1 0 '
+           '7.400M5.300 5.300a9.500 9.500 0 0 0 0 13.400M18.700 5.300a9.500 '
+           '9.500 0 0 1 0 13.400"/>',
+    "devices": '<path d="M13 15.500H4.500a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h12a1 '
+               '1 0 0 1 1 1V8M7 19.500h5M9.500 15.500v4"/><rect x="15" '
+               'y="10.5" width="6" height="9.5" rx="1.2"/>',
+    "cable": '<rect x="7.5" y="2.5" width="9" height="13" rx="1.5"/>'
+             '<path d="M12 15.500V19a2.500 2.500 0 0 0 2.500 2.500H18M10.500 '
+             '5.500h3"/>',
+    "window": '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/>'
+              '<path d="M14.800 8.200l2.600 2.600M17.400 8.200l-2.600 2.600"/>',
+    "about": '<circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.500M12 '
+             '7.500v.1" stroke-width="1.9"/>',
     "down": '<path d="M5 9l7 7 7-7"/>',
     "forward": '<path d="M9 5l7 7-7 7"/>',
     "backward": '<path d="M15 5l-7 7 7 7"/>',

@@ -97,6 +97,8 @@ class Ground:
         self.__name = "black"
         self.__color = None
         self.__key = None
+        # Who wants to know when the colour is another: callable => (str)
+        self.on_color = None
         self.__asked = 0
         self.__wanted = None
         self.__sheet = self.__before = None
@@ -152,6 +154,8 @@ class Ground:
             if key == self.__key:
                 # What has no cover keeps the light of the one before
                 self.__color = color or self.__color
+                if self.on_color is not None and self.__color is not None:
+                    self.on_color(self.__color)
                 if self.__name == "cover":
                     self.__make()
             return False

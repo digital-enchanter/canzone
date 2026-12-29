@@ -82,6 +82,10 @@ class ArtistArtworkDownloader(ArtworkDownloader):
         self.__downloading = True
         try:
             while self.__queue:
+                if not get_network_available():
+                    # Switched off meanwhile
+                    self.__queue = []
+                    break
                 artist = self.__queue.pop()
                 try:
                     (data, credit) = self.__lookup.photograph(artist)

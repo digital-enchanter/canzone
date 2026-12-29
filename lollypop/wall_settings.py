@@ -11,7 +11,8 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import cairo
-from gi.repository import Gdk, GLib, GObject, Gtk, Handy, Pango
+from gi.repository import (
+    Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Handy, Pango)
 
 from os import path
 from threading import Thread
@@ -24,24 +25,56 @@ from lollypop.wall_canvas import THIN
 from lollypop.wall_gallery import size_of
 from lollypop.wall_ground import GROUNDS, colors_of
 from lollypop.wall_letters import KINDS, Painter
+from lollypop.wall_news import is_newer
 from lollypop.wall_order import AZ
 from lollypop.wall_theme import (
-    NAME, REST, TEXT, VERSION, IconButton, icon, rgb, rounded)
+    NAME, TEXT, TEXT2, VERSION, IconButton, icon, rounded)
+from lollypop.wall_tiles import (
+    Caption, Chapter, Column, Pair, Row, Tile, drawing, one_of)
 
+"""
+    The preferences: the names of eight parts at the left, and one of them at
+    the right, so that everything can be found on the first screen. A choice
+    that changes how the window looks is a picture of the window.
+    Drawn first in design/mockups/preferences-2026-12-28/proposal.html
+"""
 
-LETTER = 150      # px of a letter to choose from: as high as on the wall
-SQUARE = 100      # and of a square one, that five have room
-SWATCH = (128, 64)
+# The parts: their name here, their icon, their title, what is in them
+PARTS = (("line", "line", "The line", "Place, the white mark"),
+         ("wall", "shape-wall", "The wall", "Covers, letters, colours"),
+         ("sound", "volume", "Sound", "Loudness, flowing songs"),
+         ("music", "folder", "Your music", "Folders, new music"),
+         ("internet", "net", "The internet", "Covers, names, pictures"),
+         ("devices", "devices", "Your devices", "Stars and playlists"),
+         ("window", "window", "The window", "Closing it, starting again"),
+         ("about", "about", "%s %s" % (NAME, VERSION),
+          "New versions, the licence"))
+
+# px: a page this wide, a narrower one, and the narrowest
+WIDTHS = (1060, 900, 0)
+EDGE = (28, 24, 24)
+LIST = (264, 228, 208)
+GAP = (60, 36, 28)
+PAIR = (64, 32, 28)          # between two choices beside each other
+SIZES = {"tile": ((180, 112), (148, 94), (130, 82)),
+         "mid": ((150, 94), (124, 78), (112, 70)),
+         "small": ((84, 70),) * 3,
+         "swatch": ((88, 46), (78, 42), (72, 38))}
+WIDEST = 1196
+ROWS = 660       # so that a switch stands near its words
+LETTER = 104     # px of a letter to choose from, and of a square one
+SQUARE = 78
+PAINTED = 168    # they are painted as they hang on the wall, and made smaller
 
 
 class SettingsPage(Gtk.ScrolledWindow):
     """
-        The preferences, as a page like the others: what they are about on
-        the left, what one can change on the right
+        The preferences, as a page like the others
     """
     __gsignals__ = {
-        # What the window has to look at again: "pitch", "music", "sync",
-        # "missing", "equalizer", "home"
+        # What the window has to look at again: "pitch", "ground", "music",
+        # "internet". Or what it shall show: "tool", "missing", "equalizer",
+        # "licence", "home"
         "changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -57,189 +90,299 @@ class SettingsPage(Gtk.ScrolledWindow):
         Gtk.ScrolledWindow.__init__(self)
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.__library = library
-        # For tests: the buttons of each choice, by its title
-        self.choices = {}
-        self.__covers = covers
         self.__link = link
         self.__together = together
         self.__gallery = gallery
-        self.__tiles = []
-        # Of the cover that plays
-        self.color = None
-        self.__box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
-        self.__box.set_margin_top(76)
-        self.__box.set_margin_bottom(80)
-        self.__box.set_margin_start(28)
-        self.__box.set_margin_end(28)
+        self.__painter = Painter(covers)
+        # For tests: the buttons of each choice, by its title
+        self.choices = {}
+        # Of the cover that plays, and the ground that shows it
+        self.__color = None
+        self.__shade = None
+        # The parts that have said how things are since the page was opened
+        self.__told = set()
+        # What gets smaller in a narrow page, what turns with the line, and
+        # what needs the internet
+        self.__at = None
+        self.__sized = []
+        self.__pairs = []
+        self.__turning = []
+        self.__needing = []
+        self.__list = Gtk.Box.new(Gtk.Orientation.VERTICAL, 2)
+        self.__list.set_valign(Gtk.Align.START)
+        self.__parts = Gtk.Stack()
+        self.__parts.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.__parts.set_transition_duration(120)
+        self.__parts.set_vhomogeneous(False)
+        self.__body = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
+        self.__body.get_style_context().add_class("prefs")
+        self.__body.set_margin_top(72)
+        # The fullest part just fits a window of 1280 by 800
+        self.__body.set_margin_bottom(40)
+        self.__body.pack_start(self.__list, False, False, 0)
+        self.__body.pack_start(self.__parts, True, True, 0)
+        self.chapters = {}
+        for ((name, sign, title, under), make) in zip(PARTS, (
+                self.__make_line, self.__make_wall, self.__make_sound,
+                self.__make_music, self.__make_internet,
+                self.__make_devices, self.__make_window,
+                self.__make_about)):
+            self.chapters[name] = Chapter(sign, title, under)
+            self.__list.add(self.chapters[name])
+            part = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+            part.set_margin_top(5)
+            head = Gtk.Label(label=title, xalign=0)
+            head.get_style_context().add_class("title1")
+            part.add(head)
+            make(part)
+            part.show_all()
+            self.__parts.add_named(part, name)
+        self.chapters["about"].set_margin_top(18)
+        one_of(list(self.chapters.values()))
+        for (name, chapter) in self.chapters.items():
+            chapter.connect("toggled", self.__on_chapter, name)
         clamp = Handy.Clamp()
-        clamp.set_maximum_size(1040)
-        clamp.set_tightening_threshold(900)
-        clamp.add(self.__box)
+        clamp.set_maximum_size(WIDEST)
+        clamp.set_tightening_threshold(WIDEST)
+        clamp.add(self.__body)
         self.add(clamp)
-        for make in (self.__make_music, self.__make_covers, self.__make_wall,
-                     self.__make_line, self.__make_stage, self.__make_sound,
-                     self.__make_together, self.__make_phone,
-                     self.__make_window, self.__make_about):
-            make()
+        # The page goes along when the keyboard leaves what is seen
+        clamp.set_focus_vadjustment(self.get_vadjustment())
+        self.__fit(0)
+        self.connect("size-allocate", self.__on_size)
+        self.connect("notify::scale-factor", self.__on_side)
+        settings = App().settings
+        settings.connect("changed::line-side", self.__on_side)
+        settings.connect("changed::network-access", self.__on_internet)
         link.connect("changed", lambda x: self.__update_phone())
-        self.show_all()
+        self.__on_side()
+        self.__on_internet(settings)
         self.__update_phone()
+        self.show_all()
 
-    def refresh(self, tiles):
+    def refresh(self):
         """
             The page is shown: say how things are now
-            @param tiles as [Tile] => for the look at the covers' size
         """
-        self.__tiles = [t for t in tiles if t.is_music][:24]
-        self.__update_folders()
-        self.__update_phone()
-        self.__example.queue_draw()
-        self.__missing.set_text("Counting\u2026")
+        over = self.get_parent()
+        if over is not None and over.get_allocated_width() > 1:
+            # Before it is seen, not after
+            self.__fit(self.__step_of(over.get_allocated_width()))
+        self.tell(App().settings.get_value("news-told").get_string())
+        self.__told.clear()
+        self.__look_after(self.part)
 
-        def count():
-            SqlCursor.add(App().db)
-            try:
-                self.__paint_letters()
-            except Exception as e:
-                Logger.error("SettingsPage::refresh(): %s", e)
-            try:
-                wanting = self.__library.wanting()
-            except Exception as e:
-                Logger.error("SettingsPage::refresh(): %s", e)
-                wanting = []
-            finally:
-                SqlCursor.remove(App().db)
-            covers = len([w for w in wanting if w[0] == "cover"])
-            GLib.idle_add(self.__counted, covers, len(wanting) - covers)
-        Thread(target=count, daemon=True).start()
+    @property
+    def part(self):
+        """
+            The part that is open
+            @return str => see PARTS
+        """
+        return self.__parts.get_visible_child_name()
+
+    def show_part(self, name):
+        """
+            Open a part
+            @param name as str => see PARTS
+        """
+        self.chapters[name].set_active(True)
+
+    def step(self, by):
+        """
+            Go up or down the list of parts
+            @param by as int
+        """
+        names = [part[0] for part in PARTS]
+        at = names.index(self.part) + by
+        if 0 <= at < len(names):
+            self.show_part(names[at])
+            self.chapters[names[at]].grab_focus()
+
+    def show_color(self, color):
+        """
+            Another cover plays: one of the grounds is its colour
+            @param color as str
+        """
+        self.__color = color
+        self.__shade.queue_draw()
+
+    def tell(self, version):
+        """
+            Say it here too when there is a newer version: the message about
+            it comes only once
+            @param version as str => "": none was told yet
+        """
+        newer = is_newer(version, VERSION)
+        self.chapters["about"].say("%s is out" % version if newer else
+                                   PARTS[-1][3])
+        self.__newer.title.set_text("%s %s is out" % (NAME, version))
+        self.__newer.set_visible(newer)
 
 #######################
-# PRIVATE: THE PARTS  #
+# PRIVATE: WHAT IT IS #
+# MADE OF             #
 #######################
-    def __section(self, title, about):
+    def __lead(self, part, text):
         """
-            A part of the page
-            @param title as str
-            @param about as str
-            @return Gtk.Box => for its rows
+            What a part is about
+            @param part as Gtk.Box
+            @param text as str
         """
-        part = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 48)
-        part.set_margin_bottom(46)
-        words = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
-        words.set_size_request(270, -1)
-        for (text, style) in ((title, "title2"), (about, "about")):
-            label = Gtk.Label(label=text, xalign=0, wrap=True,
-                              max_width_chars=30, width_chars=30)
-            label.get_style_context().add_class(style)
-            words.add(label)
-        part.pack_start(words, False, False, 0)
-        rows = Gtk.Box.new(Gtk.Orientation.VERTICAL, 18)
-        part.pack_start(rows, True, True, 0)
-        self.__box.add(part)
-        return rows
+        label = Gtk.Label(label=text, xalign=0, wrap=True,
+                          max_width_chars=64, halign=Gtk.Align.START)
+        label.get_style_context().add_class("lead")
+        label.set_margin_top(6)
+        part.add(label)
 
-    def __row(self, rows, title, about="", control=None):
+    def __group(self, part, title="", wide=ROWS, top=30):
         """
-            Something to change
-            @param rows as Gtk.Box
+            What belongs together
+            @param part as Gtk.Box/None => None: it is put somewhere else
             @param title as str
-            @param about as str
-            @param control as Gtk.Widget
-            @return Gtk.Label => what it says about it
+            @param wide as int/Gtk.Widget => see Column
+            @param top as int => px above it
+            @return Column
         """
-        row = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 24)
-        words = Gtk.Box.new(Gtk.Orientation.VERTICAL, 3)
-        words.set_valign(Gtk.Align.CENTER)
-        name = Gtk.Label(label=title, xalign=0, wrap=True)
-        name.get_style_context().add_class("setting")
-        words.add(name)
-        under = Gtk.Label(label=about, xalign=0, wrap=True,
-                          max_width_chars=62)
-        under.get_style_context().add_class("about")
-        under.set_no_show_all(not about)
-        words.add(under)
-        row.pack_start(words, True, True, 0)
-        if control is not None:
-            control.set_valign(Gtk.Align.CENTER)
-            control.get_accessible().set_name(title)
-            row.pack_end(control, False, False, 0)
-        rows.add(row)
-        return under
+        group = Column(wide)
+        group.set_margin_top(top)
+        if title:
+            label = Gtk.Label(label=title, xalign=0)
+            label.get_style_context().add_class("heading")
+            label.set_margin_bottom(12)
+            group.add(label)
+        if part is not None:
+            part.add(group)
+        return group
 
-    def __switch(self, rows, title, about, key, done=None, turned=False):
+    def __pair(self, part, first, second):
+        """
+            Two groups beside each other, where there is room
+            @param part as Gtk.Box
+            @param first as Column
+            @param second as Column
+        """
+        # Each brings the room above it along
+        pair = Pair(first, second, PAIR[0], 0)
+        self.__pairs.append(pair)
+        part.add(pair)
+
+    def __choose(self, title, buttons, key, values, done=None):
+        """
+            One of some buttons counts, and a setting says which
+            @param title as str
+            @param buttons as [Gtk.RadioButton]
+            @param key as str
+            @param values as [str/bool] => what each of them stands for
+            @param done as callable
+        """
+        settings = App().settings
+        one_of(buttons)
+
+        def show(*ignore):
+            value = settings.get_value(key).unpack()
+            if value in values:
+                buttons[values.index(value)].set_active(True)
+
+        def choose(button, value):
+            old = settings.get_value(key)
+            if button.get_active() and old.unpack() != value:
+                settings.set_value(key, GLib.Variant(old.get_type_string(),
+                                                     value))
+                if done is not None:
+                    done()
+        show()
+        for (button, value) in zip(buttons, values):
+            button.connect("toggled", choose, value)
+        settings.connect("changed::" + key, show)
+        self.choices[title] = buttons
+
+    def __tiles(self, title, names, kind, key, values, called=None):
+        """
+            A choice of pictures
+            @param title as str
+            @param names as [(str, str)] => a drawing, what it says below. A
+                   drawing with a "-" at its end turns with the line
+            @param kind as str => see SIZES
+            @param key as str
+            @param values as [str/bool]
+            @param called as str => for somebody who only hears it
+            @return (Gtk.Box, [Tile])
+        """
+        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 12)
+        tiles = []
+        for (name, says) in names:
+            turns = name.endswith("-")
+            tile = Tile(name + "top" if turns else name, says,
+                        SIZES[kind][0])
+            tile.get_accessible().set_name("%s: %s" % (called or title,
+                                                       says))
+            if turns:
+                self.__turning.append((tile, name))
+            if kind == "small":
+                tile.get_style_context().add_class("small")
+            self.__sized.append((tile.resize, kind))
+            tiles.append(tile)
+            box.add(tile)
+        self.__choose(title, tiles, key, values)
+        return (box, tiles)
+
+    def __pictures(self, title, names, kind, key, values, says):
+        """
+            A choice of pictures with its title and its caption
+            @param title as str
+            @param names as [(str, str)] => see __tiles
+            @param kind as str
+            @param key as str
+            @param values as [str/bool]
+            @param says as [str] => what each of them does
+            @return Column
+        """
+        (box, tiles) = self.__tiles(title, names, kind, key, values)
+        group = self.__group(None, title, box)
+        group.add(box)
+        caption = Caption((tiles, says))
+        caption.set_margin_top(12)
+        group.add(caption)
+        return group
+
+    def __words(self, title, names, key, values, done=None):
+        """
+            A choice of words beside each other
+            @param title as str
+            @param names as [str]
+            @param key as str
+            @param values as [str/bool]
+            @param done as callable
+            @return (Gtk.Box, [Gtk.RadioButton])
+        """
+        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
+        box.get_style_context().add_class("choice")
+        buttons = []
+        for name in names:
+            button = Gtk.RadioButton.new_with_label(None, name)
+            button.set_mode(False)
+            buttons.append(button)
+            box.add(button)
+        self.__choose(title, buttons, key, values, done)
+        return (box, buttons)
+
+    def __switch(self, rows, title, about, key, called=None):
         """
             Something that is on or off
             @param rows as Gtk.Box
             @param title as str
             @param about as str
-            @param key as str => the setting
-            @param done as callable => (bool)
-            @param turned as bool => the setting says the opposite
-            @return Gtk.Switch
+            @param key as str
+            @param called as str => for somebody who only hears it
+            @return Row
         """
         switch = Gtk.Switch()
-        switch.set_active(App().settings.get_value(key).get_boolean() !=
-                          turned)
-
-        def on_change(widget, *ignore):
-            App().settings.set_boolean(key, widget.get_active() != turned)
-            if done is not None:
-                done(widget.get_active())
-        switch.connect("notify::active", on_change)
-        switch.about = self.__row(rows, title, about, switch)
-        return switch
-
-    def __choice(self, rows, title, about, names, at, done):
-        """
-            One of a few
-            @param rows as Gtk.Box
-            @param title as str
-            @param about as str
-            @param names as [str]
-            @param at as int
-            @param done as callable => (int)
-        """
-        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
-        box.get_style_context().add_class("choice")
-        first = None
-        for (i, name) in enumerate(names):
-            button = Gtk.RadioButton.new_with_label_from_widget(first, name)
-            button.set_mode(False)
-            first = first or button
-            button.set_active(i == at)
-            button.connect("toggled", lambda b, n: b.get_active() and
-                           done(n), i)
-            box.add(button)
-        self.choices[title] = box.get_children()
-        self.__row(rows, title, about, box)
-
-    def __slider(self, rows, title, about, ends, value, say, done):
-        """
-            Something with a size
-            @param rows as Gtk.Box
-            @param title as str
-            @param about as str
-            @param ends as (float, float, float) => least, most, step
-            @param value as float
-            @param say as callable => (float), what the value means
-            @param done as callable => (float)
-        """
-        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 14)
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, *ends)
-        scale.set_draw_value(False)
-        scale.set_size_request(210, -1)
-        scale.get_style_context().add_class("volume")
-        scale.set_value(value)
-        label = Gtk.Label(label=say(value), xalign=1, width_chars=9)
-        label.get_style_context().add_class("about")
-
-        def on_change(widget):
-            label.set_text(say(widget.get_value()))
-            done(widget.get_value())
-        scale.connect("value-changed", on_change)
-        box.add(label)
-        box.add(scale)
-        self.__row(rows, title, about, box)
+        App().settings.bind(key, switch, "active",
+                            Gio.SettingsBindFlags.DEFAULT |
+                            Gio.SettingsBindFlags.NO_SENSITIVITY)
+        row = Row(title, about, switch, called)
+        rows.add(row)
+        return row
 
     def __button(self, text, done, first=False):
         """
@@ -256,148 +399,182 @@ class SettingsPage(Gtk.ScrolledWindow):
         button.connect("clicked", lambda x: done())
         return button
 
-    def __make_music(self):
-        rows = self.__section("Your music", "The folders it lies in. What "
-                              "you add to them shows up here by itself.")
-        self.__folders = Gtk.Box.new(Gtk.Orientation.VERTICAL, 2)
-        rows.add(self.__folders)
-        self.__switch(rows, "Look for new music when I start", "",
-                      "auto-update")
-        self.__row(rows, "Look now", "If something is missing.",
-                   self.__button("Look", lambda: App().scanner.update(
-                       ScanType.FULL)))
+    def __ask(self, what):
+        """
+            Something for the window to do
+            @param what as str => see the signal
+            @return callable
+        """
+        return lambda: self.emit("changed", what)
 
-    def __make_covers(self):
-        rows = self.__section(
-            "Covers and names", "Looked up at MusicBrainz, a free "
-            "encyclopaedia of music that anyone can add to.")
-        self.__missing = self.__row(
-            rows, "Fill in what is missing", "Counting\u2026",
-            self.__button("Look them up", lambda: self.emit(
-                "changed", "missing"), True))
-        self.__portraits = self.__switch(
-            rows, "Pictures of the artists", " ", "artist-pictures").about
+    def __needs(self, rows):
+        """
+            What needs the internet, and goes grey without it
+            @param rows as Gtk.Box
+            @return Gtk.Box
+        """
+        box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        box.get_style_context().add_class("needs")
+        self.__needing.append(box)
+        rows.add(box)
+        return box
 
-        def counted(artists, missing):
-            self.__portraits.set_text(
-                "%d of %d artists have one. %s" % (
-                    artists - missing, artists, self.__gallery.said or
-                    "The others are looked for while Canzone is open: "
-                    "MusicBrainz is asked with a name and a song or two, the "
-                    "pictures come from Wikimedia Commons, %s at most." %
-                    size_of(missing)
-                    if missing else ""))
+#######################
+# PRIVATE: THE PARTS  #
+#######################
+    def __make_line(self, part):
+        self.__lead(part, "What played, what plays and what comes, each song "
+                    "as long as it lasts. The line itself shows every choice "
+                    "at once.")
+        self.__pair(
+            part,
+            self.__pictures(
+                "Where it is",
+                [("place-top", "At the top"), ("place-right", "At the right")],
+                "tile", "line-side", ["top", "right"],
+                ["Across the top of the window. Time runs to the right.",
+                 "Upright at the right side: a wide screen has more room "
+                 "there. Time runs down, and the names read like the spines "
+                 "of records."]),
+            self.__pictures(
+                "The white mark",
+                [("mark-runs-", "Runs along"),
+                 ("mark-stays-", "Stays in the middle")],
+                "tile", "line-centred", [False, True],
+                ["The mark runs along the songs. Star, back, play, next and "
+                 "mix are at the top right.",
+                 "The mark stays in the middle with play and pause on it, "
+                 "and the songs go by under it: pull them to choose the "
+                 "moment. The buttons at the top go away; a right click on a "
+                 "song has the rest."]))
 
-        def update(*ignore):
-            if self.get_mapped():
-                self.__gallery.count(counted)
-        self.__gallery.connect("changed", update)
-        self.connect("map", update)
+    def __make_wall(self, part):
+        rows = self.__group(part, wide=760, top=14)
+        (box, buttons) = self.__words(
+            "The size of the covers", ["One for all", "Each shape its own"],
+            "one-size", [True, False], self.__ask("pitch"))
+        rows.add(Row("The size of the covers", Caption((buttons, [
+            "The wall, the shelves and the other shapes share one size.",
+            "The wall, the shelves and each of the other shapes keep a size "
+            "of their own."])), box))
+        # The size itself is changed where one sees it
+        where = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 16)
+        where.get_style_context().add_class("where")
+        where.set_margin_top(4)
+        self.__where = (Gtk.Image(), Gtk.Label(xalign=0, wrap=True))
+        where.pack_start(self.__where[0], False, False, 0)
+        where.pack_start(self.__where[1], True, True, 0)
+        show = self.__button("Show me", self.__ask("tool"))
+        show.set_valign(Gtk.Align.CENTER)
+        show.get_accessible().set_description(
+            "Goes to the wall and opens the tool there")
+        where.pack_start(show, False, False, 0)
+        rows.add(where)
+        self.__make_letters(part)
+        self.__pair(
+            part, self.__make_grounds(),
+            self.__pictures(
+                "Behind the artwork",
+                [("art-cover", "The cover's light"),
+                 ("art-artist", "The artist")],
+                "mid", "stage-ground", ["cover", "artist"],
+                ["The arrow in the middle at the top rolls the artwork down "
+                 "over the wall. Behind it glows the cover's own light.",
+                 "The arrow in the middle at the top rolls the artwork down "
+                 "over the wall. Behind it stands a photograph of the "
+                 "artist, where there is one."]))
 
-        def switched(*ignore):
-            App().settings.set_value("artist-pictures-offered",
-                                     GLib.Variant("b", True))
-            self.__gallery.stop()
-            self.__gallery.start()
-            update()
-        App().settings.connect("changed::artist-pictures", switched)
-        self.__switch(rows, "Write them into the music files too",
-                      "Then the phone and other players show them as well. "
-                      "Off, they are only kept here and no file changes.",
-                      "write-names")
-        self.__switch(rows, "Use the internet",
-                      "For covers and names when you look them up, and for "
-                      "photographs if you chose them behind the artwork. "
-                      "Never by itself.", "network-access")
-
-    def __make_wall(self):
-        rows = self.__section("The wall", "How large the covers hang.")
-        self.__slider(rows, "Covers", "", (130, 320, 2),
-                      App().settings.get_value("cover-pitch").get_int32(),
-                      lambda v: "%d px" % round(v * REST), self.__on_pitch)
-        self.__example = Gtk.DrawingArea()
-        self.__example.set_size_request(-1, 150)
-        self.__example.connect("draw", self.__on_draw_example)
-        self.__covers.connect("loaded", lambda *x: self.__example
-                              .queue_draw() if self.get_mapped() else None)
-        rows.add(self.__example)
-        self.__row(rows, "The letters between the covers", "Where the covers "
-                   "hang by name, and the months where they hang by date. "
-                   "Each is made of the records behind it.")
-        box = Gtk.FlowBox(column_spacing=6, row_spacing=6,
-                          min_children_per_line=3, max_children_per_line=5,
-                          selection_mode=Gtk.SelectionMode.NONE,
-                          halign=Gtk.Align.START)
-        first = None
+    def __make_letters(self, part):
+        """
+            The letters between the covers: how they are painted, and how
+            wide they are
+            @param part as Gtk.Box
+        """
+        title = "The letters between the covers"
+        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 4)
+        box.set_valign(Gtk.Align.END)
+        letters = []
         self.__letters = {}
-        self.__painter = Painter(self.__covers)
-        chosen = App().settings.get_value("wall-letters").get_string()
         for (kind, name) in KINDS:
-            button = Gtk.RadioButton.new_from_widget(first)
+            button = Gtk.RadioButton()
             button.set_mode(False)
-            first = first or button
-            button.set_active(kind == chosen)
             button.get_style_context().add_class("letter")
             button.get_accessible().set_name("%s letters" % name)
-            part = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
-            picture = Gtk.Image()
-            part.add(picture)
-            part.add(Gtk.Label(label=name))
-            button.add(part)
-            button.connect("toggled", lambda b, k: b.get_active() and
-                           App().settings.set_value(
-                               "wall-letters", GLib.Variant("s", k)), kind)
+            inside = Gtk.Box.new(Gtk.Orientation.VERTICAL, 5)
+            self.__letters[kind] = Gtk.Image()
+            inside.add(self.__letters[kind])
+            inside.add(Gtk.Label(label=name))
+            button.add(inside)
+            letters.append(button)
             box.add(button)
-            button.get_parent().set_can_focus(False)
-            self.__letters[kind] = picture
+        self.__choose(title, letters, "wall-letters",
+                      [kind for (kind, name) in KINDS])
+        (widths, tiles) = self.__tiles(
+            "How wide the letters are", [("thin", "Thin"),
+                                         ("square", "Square")],
+            "small", "wall-letters-square", [False, True])
+        App().settings.connect("changed::wall-letters-square",
+                               self.__on_square)
+        widths.set_valign(Gtk.Align.END)
         self.__size_letters()
-        rows.add(box)
-        self.__choice(rows, "How wide they are", "A thin strip before its "
-                      "covers, or a square as large as they are. On shelves "
-                      "they are always thin.", ["Thin", "Square"],
-                      int(self.__are_square), self.__on_square)
-        self.__row(rows, "Behind the covers", "A colour over the whole "
-                   "window, or the light of the cover that plays.")
-        # As many beside each other as there is room for
-        grid = Gtk.FlowBox(column_spacing=10, row_spacing=10, homogeneous=True,
-                           min_children_per_line=2, max_children_per_line=4,
-                           selection_mode=Gtk.SelectionMode.NONE,
-                           halign=Gtk.Align.START)
-        first = None
-        chosen = App().settings.get_value("wall-ground").get_string()
-        for (name, says, colors) in GROUNDS:
-            button = Gtk.RadioButton.new_from_widget(first)
+        group = self.__group(part, title, 0)
+        # They keep to the pages' width, not to a column's
+        group.set_halign(Gtk.Align.FILL)
+        group.add(Pair(box, widths, 32, 14))
+        where = "Where the covers hang by name; by date they are the months. "
+        caption = Caption(
+            (letters, [where + ("This one is the same for every letter."
+                                if kind == "plain" else
+                                "Each is made of the records behind it.")
+                       for (kind, name) in KINDS]),
+            (tiles, ["A thin strip before its covers.",
+                     "A square as large as a cover. On shelves the letters "
+                     "stay thin."]))
+        caption.set_margin_top(10)
+        group.add(caption)
+
+    def __make_grounds(self):
+        """
+            The colours behind everything
+            @return Column
+        """
+        title = "The colour behind everything"
+        grid = Gtk.Grid(column_spacing=10, row_spacing=12)
+        swatches = []
+        for (i, (name, says, colors)) in enumerate(GROUNDS):
+            button = Gtk.RadioButton()
             button.set_mode(False)
-            first = first or button
-            button.set_active(name == chosen)
-            button.get_style_context().add_class("letter")
-            button.get_accessible().set_name("Behind the covers: %s" % says)
-            part = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
-            swatch = Gtk.DrawingArea()
-            swatch.set_size_request(*SWATCH)
-            swatch.connect("draw", self.__on_draw_swatch, name)
-            part.add(swatch)
-            part.add(Gtk.Label(label=says))
-            button.add(part)
-            button.connect("toggled", self.__on_ground, name)
-            grid.add(button)
-            button.get_parent().set_can_focus(False)
-        rows.add(grid)
+            button.get_style_context().add_class("swatch")
+            button.get_accessible().set_name("%s: %s" % (title, says))
+            inside = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
+            area = Gtk.DrawingArea()
+            area.connect("draw", self.__on_draw_swatch, name, button)
+            button.connect("state-flags-changed",
+                           lambda b, flags, a: a.queue_draw(), area)
+            self.__sized.append((lambda size, a=area: a.set_size_request(
+                *size), "swatch"))
+            if not colors:
+                self.__shade = area
+            inside.add(area)
+            inside.add(Gtk.Label(label=says))
+            button.add(inside)
+            swatches.append(button)
+            grid.attach(button, i % 4, i // 4, 1, 1)
+        self.__choose(title, swatches, "wall-ground",
+                      [ground[0] for ground in GROUNDS],
+                      self.__ask("ground"))
+        group = self.__group(None, title, grid)
+        group.add(grid)
+        caption = Caption((swatches, [
+            "One colour over the whole window." if colors else
+            "The light of the cover that plays: it changes with the music."
+            for (name, says, colors) in GROUNDS]))
+        caption.set_margin_top(12)
+        group.add(caption)
+        return group
 
-    def __make_stage(self):
-        rows = self.__section("Only the artwork", "The arrow in the middle "
-                              "at the top rolls it down over the wall.")
-        self.__choice(rows, "Behind it", "The cover's own light, or a "
-                      "photograph of the artist where there is one.",
-                      ["The cover", "The artist"],
-                      1 if App().settings.get_value("stage-ground")
-                      .get_string() == "artist" else 0,
-                      lambda i: App().settings.set_value(
-                          "stage-ground", GLib.Variant(
-                              "s", ("cover", "artist")[i])))
-
-    def __make_sound(self):
-        rows = self.__section("Sound", "")
+    def __make_sound(self, part):
+        rows = self.__group(part, top=22)
         settings = App().settings
 
         def flow(seconds):
@@ -408,46 +585,137 @@ class SettingsPage(Gtk.ScrolledWindow):
                 settings.set_value("transitions-duration", GLib.Variant(
                     "i", int(seconds) * 1000))
             App().player.update_crossfading()
+
+        def say(seconds):
+            return "%d s" % seconds if seconds >= 1 else "off"
         flows = settings.get_value("transitions").get_boolean() and\
             not settings.get_value("transitions-party-only").get_boolean()
-        self.__slider(rows, "Songs flow into each other",
-                      "The next one begins while the last one fades.",
-                      (0, 12, 1), settings.get_value(
-                          "transitions-duration").get_int32() / 1000
-                      if flows else 0,
-                      lambda v: "%d s" % v if v >= 1 else "off", flow)
+        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 14)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 12, 1)
+        scale.set_draw_value(False)
+        scale.set_size_request(210, -1)
+        scale.get_style_context().add_class("volume")
+        scale.set_value(settings.get_value("transitions-duration").get_int32()
+                        / 1000 if flows else 0)
+        label = Gtk.Label(label=say(scale.get_value()), xalign=1,
+                          width_chars=5)
+        label.get_style_context().add_class("about")
+        scale.connect("value-changed", lambda s: (
+            label.set_text(say(s.get_value())), flow(s.get_value())))
+        box.add(label)
+        box.add(scale)
+        title = "Songs flow into each other"
+        scale.get_accessible().set_name(title)
+        rows.add(Row(title, "The next one begins while the last one fades.",
+                     box))
 
-        def even(i):
-            settings.set_enum("replay-gain", i)
+        def even():
             for plugin in App().player.plugins:
                 plugin.build_audiofilter()
             App().player.reload_track()
-        self.__choice(rows, "Even out loudness", "For songs whose files say "
-                      "how loud they are (ReplayGain).",
-                      ["Off", "By song", "By album"],
-                      settings.get_enum("replay-gain"), even)
-        self.__row(rows, "Equalizer", "", self.__button(
-            "Open", lambda: self.emit("changed", "equalizer")))
+        title = "Even out loudness"
+        rows.add(Row(title, "For songs whose files say how loud they are "
+                     "(ReplayGain).", self.__words(
+                         title, ["Off", "By song", "By album"],
+                         "replay-gain", ["none", "track", "album"], even)[0]))
+        rows.add(Row("Equalizer", "", self.__button(
+            "Open", self.__ask("equalizer"))))
 
-    def __make_together(self):
-        rows = self.__section(
-            "Your other devices", "Stars and playlists, the same on all of "
-            "them, through the music folder. It has to be the same folder "
-            "everywhere: Syncthing, Nextcloud and the like do that.")
-        self.__switch(rows, "Keep them together", "Each device writes one "
-                      "small file there, in a hidden folder called "
-                      ".canzone, and reads the others'. Nothing goes over "
-                      "the internet by itself.", "together")
-        self.__agree = self.__button("Bring them together",
-                                     self.__together.agree)
-        self.__devices = self.__row(rows, "How it stands", " ", self.__agree)
+    def __make_music(self, part):
+        self.__lead(part, "The folders it lies in.")
+        self.__folders = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        self.__group(part, "Folders").add(self.__folders)
+        rows = self.__group(part, "New music")
+        self.__switch(rows, "Look for it when I start", "On, what you add "
+                      "while %s is open shows up by itself, too." % NAME,
+                      "auto-update", "Look for new music when I start")
+        rows.add(Row("Look now", "If something is missing.", self.__button(
+            "Look", lambda: App().scanner.update(ScanType.FULL))))
+
+    def __make_internet(self, part):
+        self.__lead(part, "%s plays without it. It goes online only for what "
+                    "is on this page." % NAME)
+        rows = self.__group(part, top=26)
+        self.__net = self.__switch(rows, "Use the internet", " ",
+                                   "network-access")
+        self.__net.get_style_context().add_class("large")
+        needs = self.__needs(rows)
+        self.__missing = Row(
+            "Covers and names that are missing", " ",
+            self.__button("Look them up", self.__ask("missing"), True))
+        needs.add(self.__missing)
+        portraits = self.__switch(needs, "Pictures of the artists", " ",
+                                  "artist-pictures")
+
+        def counted(artists, missing):
+            about = "The others are looked for while %s is open: "\
+                "MusicBrainz is asked with a name and a song or two, the "\
+                "pictures come from Wikimedia Commons, %s at most." % (
+                    NAME, size_of(missing)) if missing else ""
+            portraits.tell(("%d of %d artists have one." % (
+                artists - missing, artists), True),
+                (self.__gallery.said or about, False))
+
+        def update(*ignore):
+            if portraits.get_mapped():
+                self.__gallery.count(counted)
+        self.__gallery.connect("changed", update)
+        portraits.connect("map", update)
+
+        def switched(*ignore):
+            App().settings.set_value("artist-pictures-offered",
+                                     GLib.Variant("b", True))
+            self.__gallery.stop()
+            self.__gallery.start()
+            update()
+        App().settings.connect("changed::artist-pictures", switched)
+        self.__make_news(needs)
+        self.__switch(rows, "Write covers and names into the music files too",
+                      "Then the phone and other players show them as well. "
+                      "Off, they are only kept here and no file changes.",
+                      "write-names").set_margin_top(14)
+        note = Gtk.Label(label="Covers and names are looked up at "
+                         "MusicBrainz, a free encyclopaedia of music that "
+                         "anyone can add to.", xalign=0, wrap=True,
+                         max_width_chars=66, halign=Gtk.Align.START)
+        note.get_style_context().add_class("note")
+        note.set_margin_top(22)
+        part.add(note)
+
+    def __make_news(self, rows):
+        """
+            It has two places: beside the version, where one looks for it,
+            and on the page that says everything that goes online
+            @param rows as Gtk.Box
+        """
+        self.__switch(rows, "Tell me when there's a new version",
+                      "Off, %s never asks. On, it asks GitHub once a day at "
+                      "most, and only tells you: it downloads and installs "
+                      "nothing." % NAME, "tell-news")
+
+    def __make_devices(self, part):
+        self.__lead(part, "Stars and playlists, the same on all of them. "
+                    "There are two ways.")
+        rows = self.__way(part, "devices")
+        self.__switch(rows, "Through the music folder", "It has to be the "
+                      "same folder on all of them: Syncthing, Nextcloud and "
+                      "the like do that. Each device writes one small file "
+                      "there, in a hidden folder called .canzone, and reads "
+                      "the others'. Nothing goes over the internet by "
+                      "itself.", "together", "Keep stars and playlists the "
+                      "same through the music folder")
+        agree = self.__button("Bring them together", self.__together.agree)
+        agree.set_no_show_all(True)
+        stands = Row("", " ", agree)
+        stands.get_style_context().add_class("after")
+        rows.add(stands)
 
         def update(*ignore):
             on = self.__together.is_on
-            self.__devices.set_text(self.__together.said if on and
-                                    self.__together.said else
-                                    "Looking\u2026" if on else "Off.")
-            self.__agree.set_visible(on and bool(self.__together.asks))
+            stands.tell((self.__together.said if on and
+                         self.__together.said else
+                         "Looking\u2026" if on else "Off.", True))
+            agree.set_visible(on and bool(self.__together.asks))
 
         def switched(*ignore):
             if self.__together.is_on:
@@ -458,19 +726,17 @@ class SettingsPage(Gtk.ScrolledWindow):
             else:
                 self.__together.stop()
             update()
-        self.__agree.set_no_show_all(True)
         self.__together.connect("changed", update)
         App().settings.connect("changed::together", switched)
         update()
-
-    def __make_phone(self):
-        rows = self.__section(
-            "Your phone", "Playlists and stars, the same on both. For an "
-            "Android phone on its cable whose player keeps its lists in "
-            "the Music folder, as Sony's does.")
+        rows = self.__way(part, "cable")
         self.__sync = self.__button("Look at the phone", self.__on_sync)
-        self.__phone = self.__row(rows, "Playlists and stars", " ",
-                                  self.__sync)
+        rows.add(Row("A phone on its cable", "For an Android phone whose "
+                     "player keeps its lists in the Music folder, as "
+                     "Sony's does.", self.__sync))
+        self.__phone = Row("", " ")
+        self.__phone.get_style_context().add_class("after")
+        rows.add(self.__phone)
         self.__unknown = Gtk.Expander(label="Songs that aren't here")
         self.__unknown.get_style_context().add_class("about")
         self.__unknown.set_no_show_all(True)
@@ -479,59 +745,188 @@ class SettingsPage(Gtk.ScrolledWindow):
         self.__names.show()
         self.__unknown.add(self.__names)
         rows.add(self.__unknown)
-        self.__by_itself = self.__switch(
-            rows, "Whenever it is plugged in", "By itself, after the first "
-            "time.", "phone-sync")
+        self.__switch(rows, "Whenever it is plugged in", "By itself, after "
+                      "the first time.", "phone-sync")
 
-    def __make_line(self):
-        rows = self.__section("The line", "What played, what plays and what "
-                              "comes, every song as wide as it is long.")
-        self.__choice(rows, "Which one moves", "Songs move: the white mark "
-                      "stays in the middle with play and pause on it, and the "
-                      "songs go by under it. Pull them to choose the moment. "
-                      "The buttons at the top go away; a right click on a "
-                      "song has the rest.",
-                      ["Mark moves", "Songs move"],
-                      1 if App().settings.get_value("line-centred")
-                      .get_boolean() else 0,
-                      lambda n: App().settings.set_boolean("line-centred",
-                                                           n == 1))
+    def __way(self, part, sign):
+        """
+            One way of keeping devices the same, behind its icon
+            @param part as Gtk.Box
+            @param sign as str
+            @return Gtk.Box => for its rows
+        """
+        across = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 16)
+        image = Gtk.Image()
+        image.get_style_context().add_class("way")
+        image.set_size_request(40, 40)
+        image.set_valign(Gtk.Align.START)
+        image.set_margin_top(6)
 
-    def __make_window(self):
-        rows = self.__section("The window", "")
-        self.__switch(rows, "Show each new song in a corner of the screen",
-                      "For a few seconds, while you work in another window, "
-                      "with buttons to go back, stop and go on. Nothing of "
-                      "it stays in your notifications.",
-                      "song-strip")
+        def draw(*ignore):
+            image.set_from_surface(icon(sign, 22, TEXT2,
+                                        image.get_scale_factor(),
+                                        image.get_window()))
+        image.connect("notify::scale-factor", draw)
+        draw()
+        across.pack_start(image, False, False, 0)
+        rows = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        across.pack_start(rows, True, True, 0)
+        self.__group(part).add(across)
+        return rows
+
+    def __make_window(self, part):
+        rows = self.__group(part, top=22)
         self.__switch(rows, "Go on playing when I close it",
                       "The desktop widget and the keyboard still work it.",
                       "background-mode")
         self.__switch(rows, "Start where I left off", "The same song, at "
                       "the same place, with what followed.", "save-state")
+        self.__switch(rows, "Show each new song in a corner of the screen",
+                      "For a few seconds, while you work in another window, "
+                      "with buttons to go back, stop and go on. Nothing of "
+                      "it stays in your notifications.", "song-strip")
 
-    def __make_about(self):
-        rows = self.__section(
-            "%s %s" % (NAME, VERSION), "Free software: use it, share it, "
-            "change it, under the GNU GPL, version 3 or later.")
-        self.__row(rows, "Made from Lollypop",
-                   "The engine under the wall is Lollypop 1.4.49 by C\u00e9dric "
-                   "Bellegarde and others. Covers and names: MusicBrainz and "
-                   "the Cover Art Archive. Photographs: Wikimedia Commons.")
-        self.__row(rows, "\u00a9 2014\u20132026 C\u00e9dric Bellegarde and others, "
-                   "\u00a9 2026 Digital Enchanter",
-                   "It comes with no warranty at all. The licence says what "
-                   "you may do with it: nearly everything, as long as those "
-                   "you give it to may do the same.",
-                   self.__button("The licence", lambda: self.emit(
-                       "changed", "licence")))
-        self.__row(rows, "Its page", "News, the newest version, and its "
-                   "source.", self.__button("Open", lambda: self.emit(
-                       "changed", "home")))
+    def __make_about(self, part):
+        self.__lead(part, "Free software: use it, share it, change it, under "
+                    "the GNU GPL, version 3 or later.")
+        rows = self.__group(part)
+        self.__newer = Row(" ", "Its page says what is new, and has the file "
+                           "to download.", self.__button(
+                               "Its page", self.__ask("home"), True),
+                           "The page of the new version")
+        self.__newer.show_all()
+        self.__newer.set_no_show_all(True)
+        self.__newer.hide()
+        rows.add(self.__newer)
+        self.__make_news(self.__needs(rows))
+        self.__off = Row("", " ")
+        self.__off.get_style_context().add_class("after")
+        self.__off.tell(("The internet is switched off: see \u201cThe "
+                         "internet\u201d.", True))
+        self.__off.show_all()
+        self.__off.set_no_show_all(True)
+        rows.add(self.__off)
+        rows.add(Row("Made from Lollypop",
+                     "The engine under the wall is Lollypop 1.4.49 by "
+                     "C\u00e9dric Bellegarde and others. Covers and names: "
+                     "MusicBrainz and the Cover Art Archive. Photographs: "
+                     "Wikimedia Commons."))
+        rows.add(Row("\u00a9 2014\u20132026 C\u00e9dric Bellegarde and "
+                     "others, \u00a9 2026 Digital Enchanter",
+                     "It comes with no warranty at all. The licence says "
+                     "what you may do with it: nearly everything, as long as "
+                     "those you give it to may do the same.",
+                     self.__button("The licence", self.__ask("licence"))))
+        rows.add(Row("Its page", "News, the newest version, and its source.",
+                     self.__button("Open", self.__ask("home"))))
+
+#######################
+# PRIVATE: ROOM       #
+#######################
+    def __step_of(self, wide):
+        """
+            Which of the three sizes a page takes
+            @param wide as int => px
+            @return int
+        """
+        return next(i for (i, least) in enumerate(WIDTHS) if wide >= least)
+
+    def __on_size(self, widget, allocation):
+        step = self.__step_of(allocation.width)
+        if step != self.__at:
+            GLib.idle_add(self.__fit, step)
+
+    def __fit(self, step):
+        """
+            Make everything as large as there is room for
+            @param step as int
+            @return bool => False: once is enough
+        """
+        if step == self.__at:
+            return False
+        self.__at = step
+        # The names begin where their light square does, not its frame
+        self.__body.set_margin_start(EDGE[step] - 8)
+        self.__body.set_margin_end(EDGE[step])
+        self.__body.set_spacing(GAP[step])
+        self.__list.set_size_request(LIST[step] + 8, -1)
+        for (resize, kind) in self.__sized:
+            resize(SIZES[kind][step])
+        for pair in self.__pairs:
+            pair.set_gap(PAIR[step])
+        return False
 
 #######################
 # PRIVATE: CHANGES    #
 #######################
+    def __on_chapter(self, chapter, name):
+        """
+            Another part was chosen
+            @param chapter as Chapter
+            @param name as str
+        """
+        if not chapter.get_active():
+            return
+        self.__parts.set_visible_child_name(name)
+        self.get_vadjustment().set_value(0)
+        if self.get_mapped():
+            self.__look_after(name)
+
+    def __look_after(self, name):
+        """
+            A part is seen: say how things are now. What takes time is only
+            done for the part that is open
+            @param name as str
+        """
+        if name in self.__told:
+            return
+        self.__told.add(name)
+        if name == "wall":
+            Thread(target=self.__paint_again, daemon=True).start()
+        elif name == "music":
+            self.__update_folders()
+        elif name == "internet":
+            self.__missing.tell(("Counting\u2026", False))
+            Thread(target=self.__count, daemon=True).start()
+        elif name == "devices":
+            self.__update_phone()
+
+    def __on_side(self, *ignore):
+        """
+            The line lies across the top or stands at the right: the drawings
+            turn with it, and the tool is somewhere else
+        """
+        right = App().settings.get_value("line-side").get_string() == "right"
+        side = "right" if right else "top"
+        for (tile, name) in self.__turning:
+            tile.set_drawing(name + side)
+        (image, label) = self.__where
+        image.set_from_surface(drawing(
+            "tool-" + side, 62, ("#17181c", TEXT2, "#ffffff"),
+            self.get_scale_factor(), self.get_window()))
+        label.set_text("You change it in the tool at the %s. The shelves, "
+                       "the other shapes and the order are there too." % (
+                           "bottom right of the wall" if right else
+                           "wall's right edge"))
+
+    def __on_internet(self, settings, *ignore):
+        """
+            It was switched on or off
+            @param settings as Settings
+        """
+        on = settings.get_value("network-access").get_boolean()
+        for box in self.__needing:
+            box.set_sensitive(on)
+        self.__off.set_visible(not on)
+        self.__net.tell(("For covers and names when you look them up, here "
+                         "or on your phone. For pictures of the artists, also "
+                         "behind the artwork, and for news of a new version, "
+                         "if you chose them. Never by itself.", False),
+                        ("" if on else "It is off: nothing goes online.",
+                         True))
+        if ignore:
+            self.emit("changed", "internet")
+
     def __update_folders(self):
         """
             Show the music folders and those left out
@@ -549,12 +944,17 @@ class SettingsPage(Gtk.ScrolledWindow):
             if key == "music-uris":
                 App().scanner.update(ScanType.FULL)
 
-        def line(text, about, tip, done):
-            row = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 10)
-            row.set_size_request(-1, 44)
+        def line(sign, text, about, tip, done):
+            row = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 14)
+            row.set_size_request(-1, 46)
+            row.pack_start(Gtk.Image.new_from_surface(icon(
+                sign, 22, TEXT2, self.get_scale_factor(),
+                self.get_window())), False, False, 0)
             name = Gtk.Label(label=text, xalign=0,
                              ellipsize=Pango.EllipsizeMode.MIDDLE)
             name.get_style_context().add_class("setting")
+            if about:
+                name.get_style_context().add_class("off")
             row.pack_start(name, False, True, 0)
             under = Gtk.Label(label=about, xalign=0)
             under.get_style_context().add_class("about")
@@ -569,16 +969,16 @@ class SettingsPage(Gtk.ScrolledWindow):
             name = unquote(uri[7:]) if uri.startswith("file://") else uri
             if name.startswith(home + "/"):
                 name = "~" + name[len(home):]
-            line(name, "", "Take this folder out of the player. Its files "
-                 "stay", (lambda u=uri: keep("music-uris", [
+            line("folder", name, "", "Take this folder out of the player. "
+                 "Its files stay", (lambda u=uri: keep("music-uris", [
                      x for x in uris if x != u])) if len(uris) > 1 else None)
         for name in left:
-            line(name, "not on the wall, but the search finds it",
-                 "Show it on the wall again",
+            line("folder-off", name, "not on the wall, but the search finds "
+                 "it", "Show it on the wall again",
                  lambda n=name: keep("left-out-folders", [
                      x for x in left if x != n]))
         buttons = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 10)
-        buttons.set_margin_top(10)
+        buttons.set_margin_top(12)
 
         def add_folder():
             for uri in self.__ask_folder("Which folder has music in it?",
@@ -617,6 +1017,21 @@ class SettingsPage(Gtk.ScrolledWindow):
         return [uri.rstrip("/")] if answer == Gtk.ResponseType.ACCEPT and\
             uri else []
 
+    def __count(self):
+        """
+            How much is missing. Not in the window's own thread
+        """
+        SqlCursor.add(App().db)
+        try:
+            wanting = self.__library.wanting()
+        except Exception as e:
+            Logger.error("SettingsPage::__count(): %s", e)
+            wanting = []
+        finally:
+            SqlCursor.remove(App().db)
+        covers = len([w for w in wanting if w[0] == "cover"])
+        GLib.idle_add(self.__counted, covers, len(wanting) - covers)
+
     def __counted(self, covers, names):
         """
             Say what is missing
@@ -628,29 +1043,25 @@ class SettingsPage(Gtk.ScrolledWindow):
             parts.append("%d without a cover" % covers)
         if names:
             parts.append("%d without an artist or an album" % names)
-        self.__missing.set_text(
-            " and ".join(parts) + ". You see what is found before anything "
-            "changes. Right-click a cover to look up only that one."
-            if parts else "Nothing is missing. Right-click a cover to look "
-            "for a better one.")
+        self.__missing.tell(
+            (" and ".join(parts) + "." if parts else "Nothing is missing.",
+             True),
+            ("You see what is found before anything changes. Right-click a "
+             "cover to look up only that one." if parts else
+             "Right-click a cover to look for a better one.", False))
         return False
 
-    def __on_ground(self, button, name):
-        if button.get_active():
-            App().settings.set_value("wall-ground", GLib.Variant("s", name))
-            self.emit("changed", "ground")
-
-    def __on_draw_swatch(self, widget, cr, name):
+    def __on_draw_swatch(self, widget, cr, name, button):
         """
             Show a ground small
             @param widget as Gtk.DrawingArea
             @param cr as cairo.Context
             @param name as str => see GROUNDS
+            @param button as Gtk.RadioButton => it is on this one
         """
         (w, h) = (widget.get_allocated_width(), widget.get_allocated_height())
-        colors = colors_of(name, self.color)
-        rounded(cr, 0.5, 0.5, w - 1, h - 1, 7)
-        cr.clip_preserve()
+        colors = colors_of(name, self.__color)
+        rounded(cr, 1.5, 1.5, w - 3, h - 3, 8)
         if len(colors) == 1:
             cr.set_source_rgb(*(v / 255 for v in colors[0]))
         else:
@@ -660,14 +1071,16 @@ class SettingsPage(Gtk.ScrolledWindow):
                                          *(v / 255 for v in color))
             cr.set_source(slope)
         cr.fill_preserve()
-        cr.set_source_rgba(1, 1, 1, 0.22)
-        cr.set_line_width(2)
+        (on, near) = (button.get_active(), button.get_state_flags() &
+                      Gtk.StateFlags.PRELIGHT)
+        cr.set_source_rgba(1, 1, 1, 0.94 if on else 0.5 if near else 0.2)
+        cr.set_line_width(3 if on else 2)
         cr.stroke()
         if name == "cover":
-            cr.set_source_surface(icon("albums", 26, TEXT,
+            cr.set_source_surface(icon("albums", 24, TEXT,
                                        self.get_scale_factor(),
                                        self.get_window()),
-                                  (w - 26) / 2, (h - 26) / 2)
+                                  (w - 24) / 2, (h - 24) / 2)
             cr.paint()
 
     @property
@@ -684,13 +1097,10 @@ class SettingsPage(Gtk.ScrolledWindow):
             picture.clear()
             picture.set_size_request(wide, high)
 
-    def __on_square(self, i):
+    def __on_square(self, *ignore):
         """
             Thin letters, or square ones
-            @param i as int
         """
-        App().settings.set_value("wall-letters-square",
-                                 GLib.Variant("b", i == 1))
         self.__size_letters()
         Thread(target=self.__paint_again, daemon=True).start()
 
@@ -722,64 +1132,15 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self.__letters[kind].set_from_surface(
                     Gdk.cairo_surface_create_from_pixbuf(
                         pixbuf, scale, self.get_window()))
+        high = (SQUARE if square else LETTER) * scale
+        big = max(PAINTED, high)
+        thin = 1 if square else THIN
         for (kind, name) in KINDS:
-            if square:
-                image = self.__painter.pixbuf(mark, SQUARE * scale, kind)
-            else:
-                image = self.__painter.pixbuf(
-                    mark, LETTER * scale, kind, THIN).new_subpixbuf(
-                    0, 0, round(LETTER * THIN * scale), LETTER * scale)
+            image = self.__painter.pixbuf(mark, big, kind, thin)
+            image = image.new_subpixbuf(0, 0, round(big * thin), big)\
+                .scale_simple(round(high * thin), high,
+                              GdkPixbuf.InterpType.BILINEAR)
             GLib.idle_add(show, kind, image)
-
-    def __on_pitch(self, value):
-        App().settings.set_value("cover-pitch", GLib.Variant("i",
-                                                             int(value)))
-        self.__example.queue_draw()
-        self.emit("changed", "pitch")
-
-    def __on_draw_example(self, widget, cr):
-        """
-            Show some covers in the size chosen
-            @param widget as Gtk.DrawingArea
-            @param cr as cairo.Context
-        """
-        pitch = App().settings.get_value("cover-pitch").get_int32()
-        (wide, high) = (widget.get_allocated_width(),
-                        widget.get_allocated_height())
-        size = pitch * REST
-        cr.push_group()
-        (x, i) = (0, 0)
-        while x < wide and i < len(self.__tiles):
-            cover = self.__covers.get(self.__tiles[i].key)
-            i += 1
-            if cover is None:
-                if self.__covers.is_missing(self.__tiles[i - 1].key):
-                    continue
-                cr.rectangle(x, 0, size, size)
-                cr.set_source_rgb(*rgb("#1d2025"))
-                cr.fill()
-            else:
-                cr.save()
-                cr.rectangle(x, 0, size, size)
-                cr.clip()
-                cr.translate(x, 0)
-                cr.scale(size / cover.size, size / cover.size)
-                cr.set_source_surface(cover.surface, 0, 0)
-                cr.get_source().set_filter(cairo.FILTER_GOOD)
-                cr.paint()
-                cr.restore()
-            x += pitch
-        # It goes on behind the page
-        cr.set_operator(cairo.OPERATOR_DEST_OUT)
-        for (start, end) in (((wide - 90, 0), (wide, 0)),
-                             ((0, high - 60), (0, high))):
-            shade = cairo.LinearGradient(*start, *end)
-            shade.add_color_stop_rgba(0, 0, 0, 0, 0)
-            shade.add_color_stop_rgba(1, 0, 0, 0, 1)
-            cr.set_source(shade)
-            cr.paint()
-        cr.pop_group_to_source()
-        cr.paint()
 
     def __on_sync(self):
         if self.__link.changes is not None:
@@ -792,11 +1153,10 @@ class SettingsPage(Gtk.ScrolledWindow):
             Say how it stands with the phone
         """
         link = self.__link
-        self.__phone.set_text(link.said or (
+        self.__phone.tell((link.said or (
             "Last the same %s." % link.last if link.last else
             "Plug it in and have a look first: nothing changes before you "
-            "say so."))
-        self.__phone.show()
+            "say so."), True))
         self.__sync.set_sensitive(not link.is_busy)
         self.__sync.set_label("Bring them together" if link.changes
                               is not None else "Bring together now"
@@ -808,6 +1168,3 @@ class SettingsPage(Gtk.ScrolledWindow):
                  for (name, lines) in link.unknown.items() for line in lines]
         self.__unknown.set_visible(bool(lines))
         self.__names.set_text("\n".join(lines))
-        active = App().settings.get_value("phone-sync").get_boolean()
-        if self.__by_itself.get_active() != active:
-            self.__by_itself.set_active(active)
