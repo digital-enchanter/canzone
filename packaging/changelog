@@ -1,3 +1,26 @@
+canzone (1.3.0) unstable; urgency=medium
+
+  * The equalizer is made of your covers: eighteen columns of them. Pull one
+    up or down, or take a ready one. It's in the tool on the wall, and under
+    Preferences, Sound. What a column shows is what you hear, and nothing
+    distorts any more. The ready ones are milder than in 1.2, where "Bass"
+    asked for 12 dB and made 22.
+  * When MusicBrainz doesn't know a record, you can add it there: their form
+    opens in your browser, filled in with what your files say.
+  * The window fits half of a screen. 760 pixels are enough for it now.
+  * What you play on your other computers counts on the page of what you play
+    most, if they share a music folder with this one.
+  * Large covers hang sooner, and take far less memory on their way.
+  * Tried under KDE, Xfce and MATE. There the card that says a new song comes
+    also while only the desktop is in front; on MATE it stays away from films;
+    and without desktop effects it has no black block around it any more.
+  * Closed while the music goes on, and opened again, the window is where it
+    was, as large as it was.
+  * The icon in the menu can do without its dark tile (Preferences, The
+    window). Asked for on the forum of Linux Mint.
+
+ -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+
 canzone (1.2.0) unstable; urgency=medium
 
   * The line can stand upright at the right side of the window: a wide screen
@@ -16,7 +39,7 @@ canzone (1.2.0) unstable; urgency=medium
   * It names the piece that reads its icons (librsvg2-common): where that was
     missing, it didn't start. Tried on Debian 13 and Ubuntu 22.04 and 26.04.
 
- -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+ -- Digital Enchanter <contact@digitalenchanter.org>  Tue, 29 Dec 2026 01:36:53 +0000
 
 canzone (1.1.0) unstable; urgency=medium
 

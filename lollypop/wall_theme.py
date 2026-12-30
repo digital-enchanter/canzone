@@ -28,7 +28,7 @@ from math import pi  # noqa: E402
 # bus by (dev/install-menu.sh reads both). The library's folder: define.py
 NAME = "Canzone"
 IDENTITY = "org.digitalenchanter.Canzone"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HOME = "https://digitalenchanter.org/apps/canzone/"
 # How it introduces itself to the encyclopaedias it asks
 AGENT = "%s/%s ( %s )" % (NAME, VERSION, HOME)
@@ -137,6 +137,7 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall switch:checked slider { background: #111316; }
 .wall .choice { background: rgba(255, 255, 255, 0.1);
   border-radius: 19px; }
+.wall .along { background: none; border: 0; }
 .wall .choice button { background: none; background-image: none; border: 0;
   border-radius: 19px; box-shadow: none; color: #a9aeb7; font-size: 14px;
   min-height: 38px; padding: 0 18px; text-shadow: none; }
@@ -219,6 +220,11 @@ ICONS = {
     "oldest": '<circle cx="9.5" cy="12" r="6.7"/><path d="M9.500 8.200V12'
               'l2.500 1.500M20 18V6M17.700 8.300L20 6l2.300 2.300"/>',
     "most": '<path d="M4 6h16M4 12h11M4 18h6"/>',
+    # The wall's tiles, in columns of different heights
+    "equalizer": "".join(
+        '<rect x="%s" y="%s" width="5" height="5" rx=".9" '
+        'fill="COLOR" stroke="none"/>' % (3.5 + c * 6, 15.5 - r * 6)
+        for (c, high) in enumerate((2, 3, 1)) for r in range(high)),
     "shape-wall": '<rect x="4" y="4" width="6.6" height="6.6" rx=".6"/>'
                   '<rect x="13.4" y="4" width="6.6" height="6.6" rx=".6"/>'
                   '<rect x="4" y="13.4" width="6.6" height="6.6" rx=".6"/>'

@@ -133,6 +133,25 @@ class Strip(Gtk.Window):
         area = display.get_monitor_at_point(x, y).get_workarea()
         self.move(area.x + area.width - WIDE - EDGE - AROUND,
                   area.y + area.height - HIGH - EDGE - AROUND)
+        self.__cut()
+
+    def __cut(self):
+        """
+            With the desktop's effects switched off nothing can be seen
+            through a window, and its shadow would be a black block: there
+            the window ends where the card does
+        """
+        self.realize()
+        shape = None
+        if not self.get_screen().is_composited():
+            mask = cairo.ImageSurface(cairo.FORMAT_A8, WIDE + 2 * AROUND,
+                                      HIGH + 2 * AROUND)
+            cr = cairo.Context(mask)
+            cr.set_antialias(cairo.ANTIALIAS_NONE)
+            rounded(cr, AROUND, AROUND, WIDE, HIGH, 8)
+            cr.fill()
+            shape = Gdk.cairo_region_create_from_surface(mask)
+        self.get_window().shape_combine_region(shape, 0, 0)
 
     def __stay(self):
         if self.__timeout_id is not None:
@@ -265,10 +284,12 @@ class Strip(Gtk.Window):
         cover = self.__covers.get(key) if key else None
         cr.push_group()
         cr.translate(AROUND, AROUND + 14 * (1 - t))
-        for i in range(AROUND - 6):
+        # The shadow lies a little lower, so it begins under the card: or a
+        # stripe of the desktop shines through between them
+        for i in range(-5, AROUND - 6):
             rounded(cr, -i, -i + 4, WIDE + 2 * i, HIGH + 2 * i, 8 + i)
             cr.set_source_rgba(0, 0, 0,
-                               0.24 * (1 - i / (AROUND - 6)) ** 2)
+                               0.24 * (1 - max(i, 0) / (AROUND - 6)) ** 2)
             cr.set_line_width(2)
             cr.stroke()
         rounded(cr, 0, 0, WIDE, HIGH, 8)
@@ -316,17 +337,22 @@ class Strip(Gtk.Window):
 def is_screen_filled(widget):
     """
         True if the window in front fills its whole screen: a film, a game,
-        a slide show
+        a slide show. The desktop with its icons is a window too, as large as
+        the screen, and in front once somebody clicks on it: no film
         @param widget as Gtk.Widget
         @return bool
     """
     display = widget.get_display()
     try:
         front = widget.get_screen().get_active_window()
-        if front is None:
+        if front is None or\
+                front.get_type_hint() == Gdk.WindowTypeHint.DESKTOP:
             return False
+        # Or more than fills it: MATE counts the frame it has taken off
         frame = front.get_frame_extents()
         whole = display.get_monitor_at_window(front).get_geometry()
-        return (frame.width, frame.height) == (whole.width, whole.height)
+        return frame.x <= whole.x and frame.y <= whole.y and\
+            frame.x + frame.width >= whole.x + whole.width and\
+            frame.y + frame.height >= whole.y + whole.height
     except (AttributeError, TypeError):
         return False

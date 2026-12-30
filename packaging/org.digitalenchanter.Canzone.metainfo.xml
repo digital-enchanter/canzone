@@ -42,6 +42,10 @@
       <image>https://digitalenchanter.org/apps/canzone/media/shelves.jpg</image>
     </screenshot>
     <screenshot>
+      <caption>The equalizer, made of your covers</caption>
+      <image>https://digitalenchanter.org/apps/canzone/media/equalizer.jpg</image>
+    </screenshot>
+    <screenshot>
       <caption>The cover that plays, made of all covers</caption>
       <image>https://digitalenchanter.org/apps/canzone/media/picture.jpg</image>
     </screenshot>
@@ -56,6 +60,20 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.3.0" date="2026-12-30">
+      <description>
+        <ul>
+          <li>The equalizer is made of your covers. What a column shows is what you hear, and nothing distorts any more</li>
+          <li>When MusicBrainz doesn't know a record, you can add it there, with a form that is filled in already</li>
+          <li>The window fits half of a screen</li>
+          <li>What you play on your other computers counts on the page of what you play most</li>
+          <li>Large covers hang sooner, and take far less memory</li>
+          <li>Under KDE, Xfce and MATE the card that says a new song comes also while only the desktop is in front</li>
+          <li>Closed while the music goes on, and opened again, the window is where it was</li>
+          <li>The icon in the menu can do without its dark tile</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-29">
       <description>
         <ul>

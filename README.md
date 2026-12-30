@@ -10,17 +10,21 @@ Point at a cover and it grows a little; click it and it plays, with its songs be
 | --- | --- | --- |
 | ![A wall of record covers](docs/wall.jpg) | ![Hundreds of small covers that together make one large cover](docs/picture.jpg) | ![The covers in rows that run to the side](docs/side.jpg) |
 
-No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, for photographs of your artists, at Wikimedia Commons, and for news of a newer version, at GitHub. The records in the pictures don't exist: they were drawn for these pictures.
+The equalizer is made of covers too: pull a column up, and you hear what you see.
+
+![The equalizer: eighteen columns of small covers, some pulled up above a thin line](docs/equalizer.jpg)
+
+No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, for photographs of your artists, at Wikimedia Commons, and for news of a newer version, at GitHub. A record MusicBrainz doesn't know can be added there: their form opens in your browser, filled in, and you send it off yourself. The records in the pictures don't exist: they were drawn for these pictures.
 
 ## Installing
 
 Linux Mint, Ubuntu, Debian: take `canzone_…_all.deb` from the [releases](../../releases) or from [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/), then
 
 ```bash
-sudo apt install ./canzone_1.2.0_all.deb
+sudo apt install ./canzone_1.3.0_all.deb
 ```
 
-It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
+It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13, and under KDE, Xfce and MATE. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
 
 Canzone for Android is on its way to Google Play. It is a program of its own, and its code is not in here.
 

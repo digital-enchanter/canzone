@@ -21,9 +21,11 @@ from urllib.parse import unquote
 from lollypop.define import App, ScanType
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
+from lollypop.wall_columns import said
 from lollypop.wall_canvas import THIN
 from lollypop.wall_gallery import size_of
 from lollypop.wall_ground import GROUNDS, colors_of
+from lollypop.wall_icon import pixbuf, wear
 from lollypop.wall_letters import KINDS, Painter
 from lollypop.wall_news import is_newer
 from lollypop.wall_order import AZ
@@ -618,8 +620,13 @@ class SettingsPage(Gtk.ScrolledWindow):
                      "(ReplayGain).", self.__words(
                          title, ["Off", "By song", "By album"],
                          "replay-gain", ["none", "track", "album"], even)[0]))
-        rows.add(Row("Equalizer", "", self.__button(
-            "Open", self.__ask("equalizer"))))
+        equalizer = Row("Equalizer", " ", self.__button(
+            "Open", self.__ask("equalizer")))
+        rows.add(equalizer)
+        equalizer.connect("map", lambda x: equalizer.tell(
+            (said(settings.get_value("equalizer"),
+                  settings.get_value("equalizer-enabled")), True),
+            ("The wall in eighteen columns, to pull up and down.", False)))
 
     def __make_music(self, part):
         self.__lead(part, "The folders it lies in.")
@@ -676,7 +683,9 @@ class SettingsPage(Gtk.ScrolledWindow):
                       "write-names").set_margin_top(14)
         note = Gtk.Label(label="Covers and names are looked up at "
                          "MusicBrainz, a free encyclopaedia of music that "
-                         "anyone can add to.", xalign=0, wrap=True,
+                         "anyone can add to. Where it doesn't know a record "
+                         "of yours, a button opens its form in your browser, "
+                         "filled in.", xalign=0, wrap=True,
                          max_width_chars=66, halign=Gtk.Align.START)
         note.get_style_context().add_class("note")
         note.set_margin_top(22)
@@ -785,6 +794,50 @@ class SettingsPage(Gtk.ScrolledWindow):
                       "For a few seconds, while you work in another window, "
                       "with buttons to go back, stop and go on. Nothing of "
                       "it stays in your notifications.", "song-strip")
+        self.__make_icons(part)
+
+    def __make_icons(self, part):
+        """
+            Canzone's icon, with its tile or without
+            @param part as Gtk.Box
+        """
+        title = "Its icon in the menu"
+        box = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 14)
+        buttons = []
+        for (alone, says) in ((False, "On a dark tile"),
+                              (True, "The petals alone")):
+            button = Gtk.RadioButton()
+            button.set_mode(False)
+            button.get_style_context().add_class("tile")
+            inside = Gtk.Box.new(Gtk.Orientation.VERTICAL, 8)
+            image = Gtk.Image()
+            image.get_style_context().add_class("picture")
+            image.set_size_request(112, 92)
+            scale = max(1, self.get_scale_factor())
+            image.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(
+                pixbuf(alone, 64 * scale), scale, None))
+            inside.add(image)
+            inside.add(Gtk.Label(label=says))
+            button.add(inside)
+            button.get_accessible().set_name("%s: %s" % (title, says))
+            buttons.append(button)
+            box.add(button)
+
+        def wear_it():
+            try:
+                wear(App().settings.get_value("icon-alone").get_boolean())
+                Gtk.IconTheme.get_default().rescan_if_needed()
+            except Exception as e:
+                Logger.error("SettingsPage::__make_icons(): %s", e)
+        self.__choose(title, buttons, "icon-alone", [False, True], wear_it)
+        group = self.__group(part, title, box)
+        group.add(box)
+        caption = Caption((buttons, [
+            "As it came.",
+            "Without the dark tile behind it. Your desktop may show it only "
+            "after you have logged in again."]))
+        caption.set_margin_top(12)
+        group.add(caption)
 
     def __make_about(self, part):
         self.__lead(part, "Free software: use it, share it, change it, under "

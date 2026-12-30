@@ -11,7 +11,7 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 import cairo
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
 from threading import Thread
 
@@ -19,8 +19,9 @@ from lollypop import wall_names
 from lollypop.define import App
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
+from lollypop.wall_giving import FORM, Handover, page, together
 from lollypop.wall_lookup import Lookup, Unanswered
-from lollypop.wall_theme import AGENT, TEXT, TEXT2, disc, rgb, write
+from lollypop.wall_theme import AGENT, TEXT, TEXT2, disc, ms, rgb, write
 
 SIDE = 176        # a found cover
 HIGH = 266        # with what is written below it
@@ -384,6 +385,11 @@ class MissingPage(Gtk.ScrolledWindow):
         self.search = search
         self.__single = None
         self.__undo = None
+        # What could be added to the encyclopaedia, and who shows its form
+        self.__record = None
+        self.__handover = None
+        self.browse = lambda address: Gtk.show_uri_on_window(
+            self.get_toplevel(), address, Gdk.CURRENT_TIME)
         box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
         box.set_margin_start(28)
         box.set_margin_end(28)
@@ -408,6 +414,22 @@ class MissingPage(Gtk.ScrolledWindow):
             button.set_valign(Gtk.Align.START)
             top.pack_start(button, False, False, 0)
         box.add(top)
+        # Below the words, so that it doesn't come where "Back" was a moment
+        # ago: a record to add, and all that their form is given
+        self.__offer = Gtk.Box.new(Gtk.Orientation.VERTICAL, 0)
+        self.__give = Gtk.Button(label="Add it at MusicBrainz",
+                                 halign=Gtk.Align.START, margin_top=20)
+        self.__give.get_style_context().add_class("pill")
+        self.__give.get_style_context().add_class("first")
+        self.__give.connect("clicked", self.__on_give)
+        self.__given = Gtk.Grid(column_spacing=14, row_spacing=8,
+                                margin_top=32, halign=Gtk.Align.START)
+        self.__offer.add(self.__give)
+        self.__offer.add(self.__given)
+        self.__offer.show_all()
+        self.__offer.set_no_show_all(True)
+        self.__offer.hide()
+        box.add(self.__offer)
         self.__cards = Gtk.FlowBox(
             homogeneous=True, column_spacing=22, row_spacing=24,
             min_children_per_line=3, max_children_per_line=40,
@@ -424,6 +446,7 @@ class MissingPage(Gtk.ScrolledWindow):
             Look for everything, or go on looking
         """
         self.__single = None
+        self.__offer.hide()
         self.__fill(self.search.proposals)
         if not self.search.is_running and not self.search.proposals:
             self.__title.set_text("Covers and names")
@@ -452,7 +475,8 @@ class MissingPage(Gtk.ScrolledWindow):
         self.__about.set_text("The internet is switched off in the "
                               "preferences, so nobody can be asked.")
         self.__take.hide()
-        self.__other.set_label("Go to the switch")
+        self.__offer.hide()
+        self.__set_other("Go to the switch")
         return True
 
     def show_one(self, tile, rows):
@@ -467,7 +491,8 @@ class MissingPage(Gtk.ScrolledWindow):
         self.__title.set_text(name)
         self.__about.set_text("Asking MusicBrainz\u2026")
         self.__take.hide()
-        self.__other.set_label("Back")
+        self.__offer.hide()
+        self.__set_other("")
         if self.__is_off():
             return
 
@@ -478,9 +503,7 @@ class MissingPage(Gtk.ScrolledWindow):
                 self.__about.set_text("MusicBrainz is too busy to answer "
                                       "right now. Try again in a while.")
             elif not proposals:
-                self.__about.set_text(
-                    "MusicBrainz doesn't know it. Edits, mash-ups and videos "
-                    "are seldom in there.")
+                self.__tell_unknown(tile, rows)
             else:
                 self.__about.set_text("Click the one it is. Nothing changes "
                                       "until you do.")
@@ -577,6 +600,94 @@ class MissingPage(Gtk.ScrolledWindow):
 #######################
 # PRIVATE             #
 #######################
+    def __tell_unknown(self, tile, rows):
+        """
+            Nobody knows it there. If it is a whole record, and not one song
+            from somewhere, whoever has it can add it
+            @param tile as Tile
+            @param rows as [Row]
+        """
+        record = self.__library.record_for(tile, rows)
+        if record is None or not record.is_known_enough:
+            self.__about.set_text(
+                "MusicBrainz doesn't know it. Edits, mash-ups and videos "
+                "are seldom in there.")
+            return
+        self.__record = record
+        self.__about.set_text(
+            "MusicBrainz, the free music encyclopaedia, knows no record of "
+            "this name. You can add it there, for everybody: their form opens "
+            "in your browser, filled in with what you see here. You check it "
+            "and send it, with a free account of theirs.%s" % (
+                " By the numbers, some of its songs are missing here: those "
+                "you add by hand." if record.is_missing_some else ""))
+        self.__show_given(record)
+        self.__offer.show()
+
+    def __show_given(self, record):
+        """
+            What their form is given
+            @param record as Record
+        """
+        for child in self.__given.get_children():
+            child.destroy()
+
+        def put(text, column, row, wide=1, is_quiet=False, x=0, guests=""):
+            label = Gtk.Label(label=text, xalign=x,
+                              ellipsize=Pango.EllipsizeMode.END)
+            if guests:
+                label.set_markup('%s   <span foreground="%s">%s</span>' % (
+                    GLib.markup_escape_text(text), TEXT2,
+                    GLib.markup_escape_text(guests)))
+            if column == 2:
+                label.set_max_width_chars(72)
+            if is_quiet:
+                label.get_style_context().add_class("about")
+            self.__given.attach(label, column, row, wide, 1)
+        put("Record", 0, 0, 1, True)
+        put(record.name, 1, 0, 3)
+        put("Artist", 0, 1, 1, True)
+        put(record.whose, 1, 1, 3)
+        put("Songs", 0, 2, 1, True)
+        row = 2
+        for (n, songs) in enumerate(record.discs):
+            if len(record.discs) > 1:
+                put("Disc %d" % (n + 1), 1, row, 3, True)
+                row += 1
+            for (number, song) in zip(record.numbers(songs), songs):
+                put(str(number), 1, row, 1, True, 1)
+                put(song.name, 2, row, guests=together(record.guests(song)))
+                if song.length:
+                    put(ms(song.length), 3, row, 1, True, 1)
+                row += 1
+        self.__given.show_all()
+
+    def __on_give(self, button):
+        """
+            Open their form, filled in
+        """
+        if self.__is_off():
+            return
+        if self.__handover is not None:
+            self.__handover.close()
+        try:
+            self.__handover = Handover(page(self.__record))
+            address = self.__handover.address
+        except OSError as e:
+            # Then at least the empty one
+            Logger.error("MissingPage::__on_give(): %s", e)
+            (self.__handover, address) = (None, FORM)
+        try:
+            self.browse(address)
+        except GLib.Error as e:
+            Logger.error("MissingPage::__on_give(): %s", e)
+            self.__about.set_text("No browser could be opened.")
+            return
+        self.__about.set_text(
+            "Their form is opening in your browser. Nothing is added until "
+            "you send it there. Once it is in, it is found here like any "
+            "other record.")
+
     def __fill(self, proposals):
         """
             Show cards
@@ -620,9 +731,17 @@ class MissingPage(Gtk.ScrolledWindow):
         self.__take.set_visible(ticked > 0)
         self.__take.set_label("Take the one ticked" if ticked == 1 else
                               "Take the %d ticked" % ticked)
-        self.__other.set_label("Stop" if search.is_running else
-                               "Undo" if self.__undo is not None else
-                               "Back")
+        self.__set_other("Stop" if search.is_running else
+                         "Undo" if self.__undo is not None else "")
+
+    def __set_other(self, label):
+        """
+            What else can be done here. The way back isn't that: it stands
+            at the top left, as on every page
+            @param label as str => may be empty
+        """
+        self.__other.set_label(label)
+        self.__other.set_visible(bool(label))
 
     def __on_found(self, search, proposal):
         if self.__single is None and self.get_mapped():
@@ -645,8 +764,6 @@ class MissingPage(Gtk.ScrolledWindow):
             self.search.stop()
         elif self.__single is None and self.__undo is not None:
             self.undo()
-        else:
-            self.emit("back")
 
 
 def many(count, one, more):

@@ -43,11 +43,13 @@ class SongsPage(Gtk.ScrolledWindow):
         self.__view.set_activate_on_single_click(True)
         self.__view.set_fixed_height_mode(True)
         self.__view.get_selection().set_mode(Gtk.SelectionMode.NONE)
+        # The three in the middle share what room there is. They ask for
+        # little, because no window can be narrower than its list
         for (i, width, expand, color, right) in (
                 (0, 46, False, "#eef0f3", False),
-                (1, 300, True, "#eef0f3", False),
-                (2, 220, True, "#a9aeb7", False),
-                (3, 220, True, "#a9aeb7", False),
+                (1, 210, True, "#eef0f3", False),
+                (2, 140, True, "#a9aeb7", False),
+                (3, 140, True, "#a9aeb7", False),
                 (4, 84, False, "#a9aeb7", True)):
             cell = Gtk.CellRendererText(ypad=9, xpad=10, foreground=color,
                                         ellipsize=Pango.EllipsizeMode.END,

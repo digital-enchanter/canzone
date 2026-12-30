@@ -394,6 +394,11 @@
             <summary>Write names and covers into the music files too</summary>
             <description>If false they are only kept beside the library.</description>
         </key>
+        <key type="b" name="icon-alone">
+            <default>false</default>
+            <summary>The icon without its dark tile</summary>
+            <description></description>
+        </key>
         <key type="b" name="song-strip">
             <default>true</default>
             <summary>Say which song begins, in a corner of the screen</summary>

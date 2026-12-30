@@ -17,7 +17,7 @@ from time import time
 
 from lollypop.helper_task import TaskHelper
 from lollypop.tagreader import Discoverer
-from lollypop.artwork_manager import ArtworkManager
+from lollypop.artwork_manager import ArtworkManager, read_picture
 from lollypop.artwork_downloader_album import AlbumArtworkDownloader
 from lollypop.logger import Logger
 from lollypop.wall_theme import NAME
@@ -237,7 +237,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
             if pixbuf is None:
                 chosen = picture_of(track.uri for track in album.tracks)
                 if chosen is not None:
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(chosen)
+                    pixbuf = read_picture(chosen, w, h)
             # Use favorite folder artwork
             if pixbuf is None:
                 uri = self.get_uri(album)
@@ -250,11 +250,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                 if uri is not None:
                     f = Gio.File.new_for_uri(uri)
                     (status, data, tag) = f.load_contents(None)
-                    bytes = GLib.Bytes.new(data)
-                    stream = Gio.MemoryInputStream.new_from_bytes(bytes)
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_stream(
-                        stream, None)
-                    stream.close()
+                    pixbuf = read_picture(GLib.Bytes.new(data), w, h)
 
             # Use tags artwork
             if pixbuf is None and album.tracks and\
@@ -262,7 +258,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                                           StorageType.EXTERNAL):
                 try:
                     track = album.tracks[0]
-                    pixbuf = self.__get_pixbuf_from_tags(track.uri)
+                    pixbuf = self.__get_pixbuf_from_tags(track.uri, w, h)
                 except Exception as e:
                     Logger.error("AlbumArtwork::get(): %s", e)
 
@@ -275,11 +271,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                 if uri is not None:
                     f = Gio.File.new_for_uri(uri)
                     (status, data, tag) = f.load_contents(None)
-                    bytes = GLib.Bytes.new(data)
-                    stream = Gio.MemoryInputStream.new_from_bytes(bytes)
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_stream(
-                        stream, None)
-                    stream.close()
+                    pixbuf = read_picture(GLib.Bytes.new(data), w, h)
             if pixbuf is None:
                 # The search by an album's name alone hung wrong covers. Now
                 # one asks for them, and sees them first: wall_missing.py
@@ -302,8 +294,9 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
             @thread safe
         """
         chosen = picture_of([uri])
-        pixbuf = GdkPixbuf.Pixbuf.new_from_file(chosen) if chosen else\
-            self.__get_pixbuf_from_tags(uri)
+        # Twice as large: what is left when black bars are taken off
+        pixbuf = read_picture(chosen, size * 2, size * 2) if chosen else\
+            self.__get_pixbuf_from_tags(uri, size * 2, size * 2)
         if pixbuf is not None:
             pixbuf = self.load_behaviour(without_bars(pixbuf), size, size,
                                          ArtBehaviour.CROP_SQUARE)
@@ -490,10 +483,12 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
             src.move(dst, Gio.FileCopyFlags.OVERWRITE, None, None)
         self.__emit_update(album.id)
 
-    def __get_pixbuf_from_tags(self, uri):
+    def __get_pixbuf_from_tags(self, uri, wide, high):
         """
             Return cover from tags
             @param uri as str
+            @param wide as int => px it has to cover
+            @param high as int
         """
         pixbuf = None
         # Internal URI are just like sp:
@@ -515,9 +510,7 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
                 bytes = GLib.Bytes.new(mapflags.data)
                 # Mapped it would stay in memory for good
                 buffer.unmap(mapflags)
-                stream = Gio.MemoryInputStream.new_from_bytes(bytes)
-                pixbuf = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
-                stream.close()
+                pixbuf = read_picture(bytes, wide, high)
         except Exception as e:
             Logger.error("AlbumArtwork::__get_pixbuf_from_tags(): %s" % e)
         return pixbuf

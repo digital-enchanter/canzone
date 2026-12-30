@@ -2068,6 +2068,11 @@ class Corner(Gtk.Revealer):
             button.connect("clicked", self.__on_way, way)
             rest.add(button)
             self.__ways.append((way, button))
+        # The wall once more, in columns: a page of its own
+        self.equalizer = IconButton("equalizer", "Equalizer", 20)
+        self.equalizer.connect("clicked",
+                               lambda x: self.emit("wanted", "equalizer"))
+        rest.add(self.equalizer)
         self.__fold = IconButton("down", "Fold this away", 20)
         self.__fold.connect("clicked", lambda x: self.fold(True))
         rest.add(self.__fold)

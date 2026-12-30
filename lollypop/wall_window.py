@@ -29,6 +29,7 @@ from lollypop.wall_covers import Covers
 from lollypop.wall_library import Library, Tile
 from lollypop.wall_line import Line
 from lollypop.wall_link import Link
+from lollypop.wall_columns import Columns
 from lollypop.wall_missing import MissingPage, Search
 from lollypop.wall_past import Past
 from lollypop.wall_settings import SettingsPage
@@ -82,6 +83,61 @@ class Nowhere:
         return lambda *args, **kwargs: None
 
 
+class Bar(Gtk.Box):
+    """
+        Holds the title bar. That one asks for room for all it has, and no
+        window can be narrower than its title bar: half of an ordinary
+        screen would be too little. So this one asks for less, and where the
+        room is short some buttons step aside, one after the other
+    """
+
+    def __init__(self, inside):
+        """
+            Init bar
+            @param inside as Gtk.Widget => the title bar itself
+        """
+        Gtk.Box.__init__(self)
+        self.__inside = inside
+        self.__leaving = {}
+        inside.set_hexpand(True)
+        self.add(inside)
+
+    def set_leaving(self, buttons):
+        """
+            Say who may step aside
+            @param buttons as [Gtk.Widget] => who goes first stands first
+        """
+        self.__leaving = {button: 0 for button in buttons}
+        self.queue_resize()
+
+    def do_get_preferred_width(self):
+        """
+            What it needs without them, and what it would like with them
+            @return (int, int)
+        """
+        (least, natural) = self.__inside.get_preferred_width()
+        for (button, wide) in self.__leaving.items():
+            if button.get_visible():
+                # One that is hidden says it needs nothing: so remember
+                self.__leaving[button] = button.get_preferred_width()[0]
+                least -= self.__leaving[button]
+            else:
+                natural += wide
+        return (least, max(least, natural))
+
+    def do_size_allocate(self, allocation):
+        """
+            Send away as many as have no room, or call them back
+            @param allocation as Gdk.Rectangle
+        """
+        room = allocation.width - self.do_get_preferred_width()[0]
+        for (button, wide) in reversed(self.__leaving.items()):
+            room -= wide
+            if button.get_visible() != (room >= 0):
+                button.set_visible(room >= 0)
+        Gtk.Box.do_size_allocate(self, allocation)
+
+
 class WallWindow(Handy.ApplicationWindow):
     """
         The window: icons and search, the line, and the wall
@@ -108,12 +164,16 @@ class WallWindow(Handy.ApplicationWindow):
         self.__is_full = False
         self.__by_keys = False
         self.__save_id = None
+        # Closed, while the music goes on: whether it filled the screen
+        self.__gone = None
         self.__update_id = None
         self.__stale = []
         self.__said = None
         self.connect("realize", self.__on_realize)
         self.connect("configure-event", self.__on_configure)
         self.connect("window-state-event", self.__on_window_state)
+        self.connect("hide", self.__on_hide)
+        self.connect("map-event", self.__on_there)
         self.connect("key-press-event", self.__on_key_press)
         self.connect("button-release-event", self.__on_button_release)
 
@@ -164,9 +224,12 @@ class WallWindow(Handy.ApplicationWindow):
         self.__stack.add_named(self.songs, "songs")
         self.__stack.add_named(self.settings, "settings")
         self.__stack.add_named(self.missing, "missing")
+        self.columns = Columns(self.covers, self.__tiles_to_hang)
+        self.__stack.add_named(self.columns, "equalizer")
         self.settings.connect("changed", self.__on_setting)
         self.link.connect("renewed", self.__on_lists_renewed)
         self.together.connect("renewed", self.__on_lists_renewed)
+        self.together.connect("played", self.__on_played_elsewhere)
         self.library.on_star = self.together.soon
         for signal in ("playlists-added", "playlists-removed",
                        "playlists-updated", "playlists-renamed",
@@ -293,7 +356,7 @@ class WallWindow(Handy.ApplicationWindow):
             add_overlay=self.__add_overlay, go_back=self.go_back,
             go_home=lambda: self.show_page("recent"),
             reload_view=self.reload, show_filter=self.__focus_search,
-            stack=Nowhere(), sidebar=Nowhere(selected_ids=[]),
+            stack=Nowhere(),
             widget=Nowhere(get_folded=lambda: False),
             can_go_back=False)
         self.__toolbar = Nowhere(
@@ -411,6 +474,24 @@ class WallWindow(Handy.ApplicationWindow):
         """
         return self.__entry
 
+    def do_show(self):
+        """
+            Show it. One that was closed comes back as it was
+        """
+        fills = self.__gone
+        if fills is not None:
+            self.__say_place()
+            if fills:
+                # Before it fills the screen again, or the window manager
+                # doesn't know what it goes back to
+                self.__lay()
+                self.maximize()
+        Handy.ApplicationWindow.do_show(self)
+        if fills:
+            # Or GTK may keep the size asked for in its pocket, and send it
+            # when the window fills the screen already
+            self.check_resize()
+
 #######################
 # PRIVATE: THE PARTS  #
 #######################
@@ -435,7 +516,8 @@ class WallWindow(Handy.ApplicationWindow):
         self.__entry = Gtk.SearchEntry()
         self.__entry.get_style_context().add_class("find")
         self.__entry.set_placeholder_text("Search songs, artists and albums")
-        self.__entry.set_width_chars(9)
+        # With all five buttons it just fits half of a screen of 1920
+        self.__entry.set_width_chars(8)
         self.__entry.set_max_width_chars(44)
         self.__entry.set_valign(Gtk.Align.CENTER)
         self.__entry.set_margin_start(14)
@@ -474,15 +556,20 @@ class WallWindow(Handy.ApplicationWindow):
             header.pack_end(button)
             self.__buttons[name] = button
 
+        bar = Bar(header)
+
         def on_centred(*ignore):
             # The mark in the middle of the line has the button on it, and a
             # right click on a song the rest
             for button in self.__buttons.values():
-                button.set_no_show_all(self.line.is_centred)
+                button.set_no_show_all(True)
                 button.set_visible(not self.line.is_centred)
+            bar.set_leaving([] if self.line.is_centred else
+                            [self.__buttons[name] for name in (
+                                "shuffle", "star", "prev", "next", "play")])
         App().settings.connect("changed::line-centred", on_centred)
         on_centred()
-        return header
+        return bar
 
     def __if_room(self, widget):
         """
@@ -628,6 +715,8 @@ class WallWindow(Handy.ApplicationWindow):
         """
         if what in ("wall", "shelves"):
             self.shelve(what == "shelves")
+        elif what == "equalizer":
+            self.__go(("equalizer", ""))
         else:
             self.sort(what)
 
@@ -734,7 +823,7 @@ class WallWindow(Handy.ApplicationWindow):
         elif what == "missing":
             self.__go(("missing", ""))
         elif what == "equalizer":
-            self.__show_equalizer()
+            self.__go(("equalizer", ""))
         elif what == "home":
             Gtk.show_uri_on_window(self, HOME, Gdk.CURRENT_TIME)
         elif what == "licence":
@@ -753,6 +842,14 @@ class WallWindow(Handy.ApplicationWindow):
         if self.__page in (("page", "playlists"), ("page", "favourites")):
             self.reload()
         self.canvas.refresh_stars()
+
+    def __on_played_elsewhere(self, together):
+        """
+            Another device played something: that counts here too
+            @param together as Together
+        """
+        if self.__page == ("page", "popular"):
+            self.reload()
 
     def __on_covers_given(self, gallery, uris):
         """
@@ -913,22 +1010,21 @@ class WallWindow(Handy.ApplicationWindow):
         elif types and types[0] == Type.ARTISTS and data:
             self.show_artist(App().artists.get_name(data[0]))
         elif types and types[0] == Type.EQUALIZER:
-            self.__show_equalizer()
+            self.__go(("equalizer", ""))
 
-    def __show_equalizer(self):
+    def __show_equalizer(self, name):
+        self.__title = "Equalizer"
+        self.__stack.set_visible_child_name("equalizer")
+        self.columns.show_now()
+
+    def __tiles_to_hang(self):
         """
-            Show Lollypop's equalizer in a window of its own
+            Whose covers stand in the equalizer: what hangs on the wall, or
+            else the newest
+            @return [Tile]
         """
-        try:
-            from lollypop.view_equalizer import EqualizerView
-            window = Gtk.Window(title="Equalizer", transient_for=self,
-                                default_width=640, default_height=360)
-            view = EqualizerView()
-            view.show()
-            window.add(view)
-            window.show()
-        except Exception as e:
-            Logger.error("WallWindow::__show_equalizer(): %s", e)
+        return [t for t in self.canvas.tiles if t.is_music] or\
+            self.library.page("recent")
 
     def offer_pictures(self):
         """
@@ -1503,6 +1599,9 @@ class WallWindow(Handy.ApplicationWindow):
         player = App().player
         if key == Gdk.KEY_space:
             player.play_pause()
+        elif self.__page == ("equalizer", "") and self.columns.stand\
+                .take_key(key, event.state & Gdk.ModifierType.SHIFT_MASK):
+            pass
         elif key in (Gdk.KEY_Left, Gdk.KEY_Right) and\
                 player.current_track.id is not None:
             player.seek(max(0, int(player.position + (
@@ -1639,11 +1738,7 @@ class WallWindow(Handy.ApplicationWindow):
             Give the window its place, then look for new music
         """
         try:
-            size = App().settings.get_value("window-size")
-            position = App().settings.get_value("window-position")
-            self.resize(size[0], size[1])
-            if len(position) == 2:
-                self.move(position[0], position[1])
+            self.__say_place()
             if App().settings.get_value("window-maximized"):
                 self.maximize()
         except Exception as e:
@@ -1652,13 +1747,72 @@ class WallWindow(Handy.ApplicationWindow):
                 App().tracks.is_empty():
             App().scanner.update(ScanType.FULL)
 
+    def __say_place(self):
+        """
+            Ask for the size and the place it had when it last was a window
+            among others
+        """
+        size = App().settings.get_value("window-size")
+        position = App().settings.get_value("window-position")
+        self.resize(size[0], size[1])
+        if len(position) == 2:
+            self.move(position[0], position[1])
+
+    def __on_hide(self, window):
+        """
+            Closed, while the music goes on. Whoever calls it back wants to
+            see it: also when he had put it away before he closed it
+            @param window as Gtk.Window
+        """
+        self.__gone = App().settings.get_value("window-maximized").get_boolean()
+        self.unfullscreen()
+        self.unmaximize()
+        self.deiconify()
+
+    def __lay(self):
+        """
+            Lay the window where it was, by hand: GTK has asked for that
+            place before and thinks nothing has changed
+        """
+        window = self.get_window()
+        position = App().settings.get_value("window-position")
+        if window is None or len(position) != 2 or\
+                "Wayland" in type(self.get_display()).__name__:
+            return
+        size = App().settings.get_value("window-size")
+        room = self.get_allocation()
+        if not self.get_mapped():
+            # Its parts laid out once, unseen: then they tell which shadow
+            # GTK reckons with. In front it is larger than behind
+            self.get_preferred_width()
+            self.get_preferred_height()
+            (room.x, room.y) = (0, 0)
+            (room.width, room.height) = (size[0] + 100, size[1] + 100)
+            self.queue_resize()
+            self.size_allocate(room)
+        (left, top) = self.__over.translate_coordinates(self, 0, 0)
+        inside = self.__over.get_allocation()
+        window.move_resize(position[0] - left, position[1] - top,
+                           size[0] + room.width - inside.width,
+                           size[1] + room.height - inside.height)
+
+    def __on_there(self, window, event):
+        """
+            It is on the screen. A window manager may have given it another
+            place, but one that is there it moves where it is asked to
+        """
+        if self.__gone is False:
+            self.__lay()
+        self.__gone = None
+
     def __on_configure(self, window, event):
         """
             Keep the window's size and place, once it stands still
         """
         def save():
             self.__save_id = None
-            if not self.is_maximized() and not self.__is_full:
+            if self.get_visible() and not self.is_maximized() and\
+                    not self.__is_full:
                 App().settings.set_value("window-size", GLib.Variant(
                     "ai", list(self.get_size())))
                 App().settings.set_value("window-position", GLib.Variant(
@@ -1671,6 +1825,7 @@ class WallWindow(Handy.ApplicationWindow):
     def __on_window_state(self, window, event):
         state = event.new_window_state
         self.__is_full = bool(state & Gdk.WindowState.FULLSCREEN)
-        if not self.__is_full:
+        # A window that is gone fills nothing, and it will again
+        if not self.__is_full and self.get_visible():
             App().settings.set_boolean("window-maximized", bool(
                 state & Gdk.WindowState.MAXIMIZED))

@@ -14,7 +14,7 @@ from gi.repository import Gio, GdkPixbuf, GLib
 
 from hashlib import md5
 
-from lollypop.artwork_manager import ArtworkManager
+from lollypop.artwork_manager import ArtworkManager, read_picture
 from lollypop.artwork_downloader_artist import ArtistArtworkDownloader
 from lollypop.logger import Logger
 from lollypop.define import CACHE_PATH
@@ -112,7 +112,7 @@ class ArtistArtwork(ArtworkManager, ArtistArtworkDownloader):
             else:
                 artwork_path = self.get_path(artist)
                 if artwork_path is not None:
-                    pixbuf = GdkPixbuf.Pixbuf.new_from_file(artwork_path)
+                    pixbuf = read_picture(artwork_path, w, h)
                 else:
                     self.download(artist)
                     return None

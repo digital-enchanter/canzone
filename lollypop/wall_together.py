@@ -115,6 +115,8 @@ class Together(GObject.Object):
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         # Stars or lists are others now
         "renewed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        # Something was played on another device
+        "played": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self, library, shelf=None, kept=None):
@@ -212,6 +214,7 @@ class Together(GObject.Object):
             self.__monitor.cancel()
             self.__monitor = None
         self.__shelf = None
+        self.__count({}, None)
 
     def soon(self, wait=SOON_MS):
         """
@@ -296,6 +299,10 @@ class Together(GObject.Object):
                            state["lists"].items() if n in after.lists}
         self.__add_hints(merged, after)
         self.__save()
+        self.__count(sync.plays_of([
+            (n[:10], v) for (n, v) in found.items() if ".plays" in n and
+            n[:10] != self.device and
+            set(state["sets"]) & set(v.get("sets", []))]), after)
         written = self.__write(after)
         self.__others = {v["device"].get("id", n[:10]): v["device"].get(
             "name", "") for (n, v) in found.items()
@@ -468,6 +475,23 @@ class Together(GObject.Object):
                 song = here.files.find(key)
                 if song is not None:
                     view["hints"][key] = here.hint(song)
+
+    def __count(self, plays, here):
+        """
+            Tell the library what was played on the other devices. Ours are
+            in it already, and our own file never says anything but ours
+            @param plays as {str: (int, int)} => by their place in the folder
+            @param here as Here/None => None: nobody shares any more
+        """
+        elsewhere = {}
+        for (key, (count, last)) in plays.items():
+            song = here.files.find(key)
+            if song is not None and count > 0:
+                uri = here.songs[song][0]
+                elsewhere[uri] = elsewhere.get(uri, 0) + count
+        if elsewhere != self.__library.elsewhere:
+            self.__library.elsewhere = elsewhere
+            self.emit("played")
 
     def __write(self, here):
         """

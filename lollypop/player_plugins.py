@@ -15,6 +15,7 @@ from gi.repository import Gst
 
 from lollypop.define import App, ReplayGain
 from lollypop.logger import Logger
+from lollypop.wall_bands import HZ, WIDTHS, filters_for, room, whole
 
 
 class PluginsPlayer:
@@ -22,16 +23,13 @@ class PluginsPlayer:
         Replay gain player
     """
 
-    __EQUALIZER = [55, 77, 110, 156, 220, 311, 440, 622,
-                   880, 1200, 1800, 2500, 3500, 5000, 7000,
-                   10000, 14000, 20000]
-
     def __init__(self, playbin):
         """
             Init playbin
             @param playbin as Gst.bin
         """
         self.__equalizer = None
+        self.__room = None
         self.__playbin = playbin
         self.build_audiofilter()
 
@@ -39,7 +37,7 @@ class PluginsPlayer:
         """
             Build audio filter
             audioconvert ! (rgvolume ! rglimiter ! audioconvert) !
-            (equalizer) ! volume ! audioconvert ! audiosink
+            volume ! (volume ! equalizer) ! audiosink
         """
         try:
             audiobin = Gst.ElementFactory.make("bin", None)
@@ -79,7 +77,7 @@ class PluginsPlayer:
             audiobin.add(audiosink)
 
             # Equalizer
-            self.__equalizer = None
+            self.__equalizer = self.__room = None
             if App().settings.get_value("equalizer-enabled"):
                 self.__equalizer = Gst.ElementFactory.make("equalizer-nbands",
                                                            None)
@@ -96,15 +94,17 @@ class PluginsPlayer:
                     band.set_property("bandwidth", 0)
                     band.set_property("gain", 0)
                 # Setup bandwidth, thanks again to Clementine project
-                last_band_freq = 0
-                for idx in range(1, 19):
-                    band = self.__equalizer.get_child_by_index(idx)
-                    freq = self.__EQUALIZER[idx - 1]
-                    bandwidth = freq - last_band_freq
-                    last_band_freq = freq
-                    band.set_property("bandwidth", bandwidth)
+                for idx in range(18):
+                    band = self.__equalizer.get_child_by_index(idx + 1)
+                    band.set_property("bandwidth", WIDTHS[idx])
+                    band.set_property("freq", HZ[idx])
+                # What goes up needs room above: the whole is turned down
+                # first, or loud music would lose its tops
+                self.__room = Gst.ElementFactory.make("volume", None)
+                audiobin.add(self.__room)
                 audiobin.add(self.__equalizer)
-                self.volume.link(self.__equalizer)
+                self.volume.link(self.__room)
+                self.__room.link(self.__equalizer)
                 self.__equalizer.link(audiosink)
             else:
                 self.volume.link(audiosink)
@@ -122,24 +122,27 @@ class PluginsPlayer:
         """
             Update equalizer based on current settings
         """
-        i = 0
-        for value in App().settings.get_value("equalizer"):
-            self.set_equalizer(i, value)
-            i += 1
+        self.set_gains(App().settings.get_value("equalizer"))
 
-    def set_equalizer(self, index, value):
+    def set_gains(self, gains):
         """
-            Set band value
-            @param index as int
-            @param value as int
+            Let the music sound as the columns show
+            @param gains as [float] => dB, eighteen
         """
+        if self.__equalizer is None:
+            return
         try:
-            if self.__equalizer is not None:
-                band = self.__equalizer.get_child_by_index(index + 1)
-                band.set_property("freq", self.__EQUALIZER[index])
-                band.set_property("gain", value)
+            filters = filters_for(tuple(whole(gains)))
+            volume = room(filters)
+            # Down before the bands go up, up only once they are down
+            if volume < self.__room.props.volume:
+                self.__room.props.volume = volume
+            for (idx, value) in enumerate(filters):
+                self.__equalizer.get_child_by_index(idx + 1).set_property(
+                    "gain", value)
+            self.__room.props.volume = volume
         except Exception as e:
-            Logger.error("PluginsPlayer::set_equalizer(): %s", e)
+            Logger.error("PluginsPlayer::set_gains(): %s", e)
 
 #######################
 # PRIVATE             #

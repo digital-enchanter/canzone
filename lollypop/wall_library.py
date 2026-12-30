@@ -24,6 +24,7 @@ from lollypop.logger import Logger
 from lollypop.objects_album import Album
 from lollypop.objects_track import Track
 from lollypop.search_index import SearchIndex, plain
+from lollypop.wall_giving import Record, Song
 from lollypop.wall_names import names as right_names
 from lollypop import wall_order
 from lollypop.sqlcursor import SqlCursor
@@ -194,6 +195,8 @@ class Library:
         self.__dates = {}
         # Whoever wants to know that a star was given or taken
         self.on_star = lambda: None
+        # How often songs were played on the other devices: {uri: int}
+        self.elsewhere = {}
         self.__to_renew = set()
         self.__make_ready()
         self.__load_stars()
@@ -253,7 +256,8 @@ class Library:
 
     def popular(self, limit=200):
         """
-            What is played most
+            What is played most, here and on the devices that share with
+            this one
             @param limit as int
             @return [Tile]
         """
@@ -375,6 +379,30 @@ class Library:
                 LovedFlags.SKIPPED, [tile.album_id],
                 IN_ORDER)
         return rows
+
+    def record_for(self, tile, rows):
+        """
+            The whole record behind a picture, to be told to somebody else
+            @param tile as Tile
+            @param rows as [Row] => the songs that were meant
+            @return Record/None => None if it isn't one, or if one song of
+                    several was meant
+        """
+        if tile.kind != "album":
+            return None
+        whole = self.rows_for(Tile("album", tile.album_id))
+        if not whole or not whole[0].album or len(rows) == 1 < len(whole):
+            return None
+
+        def artists_of(row):
+            names = App().tracks.get_artists(row.track_id)
+            # A name one gave it oneself counts more than the file's
+            return names if ", ".join(names) == row.artists else [row.artists]
+        return Record(
+            whole[0].album, App().albums.get_artists(tile.album_id),
+            [Song(App().tracks.get_discnumber(row.track_id),
+                  App().tracks.get_number(row.track_id),
+                  row.name, artists_of(row), row.duration) for row in whole])
 
     def rows_for_ids(self, track_ids):
         """
@@ -733,8 +761,11 @@ class Library:
             @return [Tile]
         """
         (outside, values) = self.__outside()
-        condition = " HAVING sum(tracks.%s)>0" % order if wanted else ""
-        songs = " AND tracks." + wanted if wanted else ""
+        more = self.__played_elsewhere() if order == "popularity" else {}
+        # With other devices' plays more may be wanted than was played here
+        condition = " HAVING sum(tracks.%s)>0" % order if wanted and\
+            not more else ""
+        songs = " AND tracks." + wanted if wanted and not more else ""
         with SqlCursor(App().db) as sql:
             # How often a record was played: all its songs' plays, as on the
             # phone. Lollypop's own number for albums is a weight
@@ -753,6 +784,10 @@ class Library:
                  FROM albums, tracks WHERE tracks.album_id=albums.rowid\
                  AND albums.name='Unknown' AND tracks.storage_type & ?%s%s"
                 % (order, songs, outside), [LIBRARY] + values)]
+        if more:
+            found = [((value or 0) + more.get((kind, rowid), 0), kind, rowid,
+                      uri) for (value, kind, rowid, uri) in found]
+            found = [x for x in found if x[0] > 0]
         if order == "mtime":
             found = self.__true_dates(found)
         found = [x[:3] for x in found]
@@ -774,6 +809,28 @@ class Library:
                 continue
             tiles[-1].value = value or 0
         return tiles
+
+    def __played_elsewhere(self):
+        """
+            How often records, and songs without one, were played on the
+            other devices
+            @return {(str, int): int} => ("a", album) or ("t", song)
+        """
+        more = {}
+        uris = list(self.elsewhere)
+        with SqlCursor(App().db) as sql:
+            for i in range(0, len(uris), 500):
+                some = uris[i:i + 500]
+                for (uri, rowid, album_id, name) in sql.execute(
+                        "SELECT tracks.uri, tracks.rowid, albums.rowid,\
+                                albums.name FROM tracks, albums\
+                         WHERE albums.rowid=tracks.album_id\
+                         AND tracks.uri IN (%s)" % ",".join(
+                             "?" * len(some)), some):
+                    key = ("t", rowid) if name == "Unknown" else\
+                        ("a", album_id)
+                    more[key] = more.get(key, 0) + self.elsewhere[uri]
+        return more
 
     def __true_dates(self, found):
         """
