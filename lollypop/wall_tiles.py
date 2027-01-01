@@ -12,6 +12,9 @@
 
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
+from colorsys import hls_to_rgb, rgb_to_hls
+
+from lollypop.wall_accent import accent, left_by, named, rgb
 from lollypop.wall_theme import TEXT, TEXT2, icon
 
 """
@@ -38,6 +41,26 @@ INKS = {"F": 'fill="INK"', "B": 'fill="INK" opacity=".5"', "M":
 COLORS = {"rest": ("#202329", "#a9aeb7", "#ffffff"),
           "near": ("#2a2e36", "#c9cdd4", "#ffffff"),
           "on": ("#eef0f3", "#111316", "#111316")}
+
+
+def colors(state):
+    """
+        The colours of a drawing. What is chosen is white, or has the
+        desktop's colour for whoever chose that. A tile in the drawing can
+        show the desktop's colour as it is now, whatever is chosen
+        @param state as str => see COLORS
+        @return (str, str, str, str, str) => ground, drawing, what matters
+                most, such a tile, what is written on it
+    """
+    if state == "on":
+        (mark, on) = accent.marked
+        return (mark, on, on, on, mark)
+    tile = "#5a6472"
+    if accent.color is not None:
+        (hue, light, strength) = rgb_to_hls(*rgb(left_by(accent.color, None)))
+        # Lighter than on the wall: the drawing is small, its ground grey
+        tile = named(hls_to_rgb(hue, 0.38, min(strength, 0.6)))
+    return COLORS[state] + (tile, "#ffffff")
 
 
 def box(ink, x, y, wide, high, round_=2):
@@ -107,6 +130,18 @@ DRAWINGS = {
     "art-cover": WINDOW + '<circle fill="INK" opacity=".22" cx="56" cy="35" '
     'r="25"/><circle fill="INK" opacity=".3" cx="56" cy="35" r="19"/>' +
     box("F", 44, 23, 24, 24),
+    # A cover, and beside it a record that has none: only its name
+    "missing-grey": box("B", 8, 13, 44, 44) +
+    '<circle K cx="30" cy="35" r="12"/><circle B cx="30" cy="35" r="3.5"/>'
+    '<rect fill="INK" opacity=".24" x="60" y="13" width="44" height="44" '
+    'rx="2"/>' + box("F", 66, 19, 24, 4.5, 2) + box("B", 66, 27.5, 15, 3.5,
+                                                   1.5),
+    "missing-desktop": box("B", 8, 13, 44, 44) +
+    '<circle K cx="30" cy="35" r="12"/><circle B cx="30" cy="35" r="3.5"/>'
+    '<rect fill="TILE" x="60" y="13" width="44" height="44" rx="2"/>'
+    '<rect fill="WORDS" x="66" y="19" width="32" height="7" rx="2"/>'
+    '<rect fill="WORDS" opacity=".7" x="66" y="30" width="20" height="4.5" '
+    'rx="1.5"/>',
     "art-artist": WINDOW + '<circle B cx="56" cy="27" r="11"/>'
     '<path B d="M30 65c1-14 11-21 26-21s25 7 26 21z"/>' +
     box("H", 70.5, 35.5, 25, 25, 3) + box("F", 73, 38, 20, 20, 1.5),
@@ -125,21 +160,26 @@ def drawing(name, wide, colors, scale, window):
         Draw it once and keep it
         @param name as str => in DRAWINGS
         @param wide as int => 112 by 70 is its shape
-        @param colors as (str, str, str) => see COLORS
+        @param colors as (str, str, str) => see COLORS, or five: see colors()
         @param scale as int
         @param window as Gdk.Window
         @return cairo.Surface
     """
+    said = DRAWINGS[name]
+    if '"TILE"' not in said:
+        # Nothing in it has the desktop's colour
+        colors = colors[:3]
     key = (name, wide, colors, scale)
     if key not in drawing.kept:
-        (ground, ink, strong) = colors
-        said = DRAWINGS[name]
+        (ground, ink, strong) = colors[:3]
+        (tile, words) = colors[3:] or (ink, ground)
         for (letter, means) in INKS.items():
             for shape in ("rect", "circle", "path"):
                 said = said.replace("<%s %s " % (shape, letter),
                                     "<%s %s " % (shape, means))
         for (word, color) in (("INK", ink), ("STRONG", strong),
-                              ("GROUND", ground)):
+                              ("GROUND", ground), ("TILE", tile),
+                              ("WORDS", words)):
             said = said.replace('"%s"' % word, '"%s"' % color)
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" '
                'height="%d" viewBox="0 0 112 70">%s</svg>') % (
@@ -153,6 +193,18 @@ def drawing(name, wide, colors, scale, window):
 
 
 drawing.kept = {}
+
+
+def forget(*ignore):
+    """
+        Another colour: the drawings that had the one before are thrown away
+    """
+    plain = set(COLORS.values())
+    for key in [k for k in drawing.kept if k[2] not in plain]:
+        del drawing.kept[key]
+
+
+accent.connect("changed", forget)
 
 
 def one_of(buttons):
@@ -215,6 +267,11 @@ class Tile(Gtk.RadioButton):
         self.resize(size)
         self.connect("state-flags-changed", self.__update)
         self.connect("notify::scale-factor", self.__update)
+        # With another colour it is drawn anew, once somebody sees it
+        self.__stale = False
+        told = accent.connect("changed", self.__on_accent)
+        self.connect("destroy", lambda x: accent.disconnect(told))
+        self.connect("map", self.__on_map)
 
     def resize(self, size):
         """
@@ -241,12 +298,21 @@ class Tile(Gtk.RadioButton):
         """
         return self.__name
 
+    def __on_accent(self, *ignore):
+        self.__stale = True
+        self.__on_map()
+
+    def __on_map(self, *ignore):
+        if self.__stale and self.get_mapped():
+            self.__update()
+
     def __update(self, *ignore):
         (w, h) = self.__size
         near = self.get_state_flags() & Gtk.StateFlags.PRELIGHT
+        self.__stale = False
         self.__picture.set_from_surface(drawing(
             self.__name, min(120, w, int(h * 0.86 * 112 / 70)),
-            COLORS["on" if self.get_active() else "near" if near else "rest"],
+            colors("on" if self.get_active() else "near" if near else "rest"),
             self.get_scale_factor(), self.get_window()))
 
 
@@ -286,6 +352,8 @@ class Chapter(Gtk.RadioButton):
         self.say(under)
         self.connect("state-flags-changed", self.__update)
         self.connect("notify::scale-factor", self.__update)
+        told = accent.connect("changed", self.__update)
+        self.connect("destroy", lambda x: accent.disconnect(told))
         self.__update()
 
     def say(self, under):
@@ -307,7 +375,7 @@ class Chapter(Gtk.RadioButton):
     def __update(self, *ignore):
         near = self.get_state_flags() & Gtk.StateFlags.PRELIGHT
         self.__sign.set_from_surface(icon(
-            self.__name, 22, "#111316" if self.get_active() else
+            self.__name, 22, accent.marked[1] if self.get_active() else
             "#ffffff" if near else TEXT2, self.get_scale_factor(),
             self.get_window()))
 

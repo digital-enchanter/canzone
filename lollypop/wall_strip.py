@@ -16,6 +16,7 @@ from gi.repository import Gdk, GLib, Gtk
 from math import pi
 
 from lollypop.define import App
+from lollypop.wall_accent import accent
 from lollypop.wall_theme import ease, icon, now, rgb, rounded, tone, write
 
 WIDE = 476
@@ -48,6 +49,7 @@ class Strip(Gtk.Window):
         Gtk.Window.__init__(self, type=Gtk.WindowType.POPUP)
         self.__covers = covers
         self.__song = ("", "", None)
+        self.__record = ""
         self.__came = 0
         self.__goes = 0
         self.__is_pointed = False
@@ -76,15 +78,18 @@ class Strip(Gtk.Window):
         self.connect("button-press-event", self.__on_press)
         self.connect("button-release-event", self.__on_release)
         covers.connect("loaded", self.__on_loaded)
+        accent.connect("changed", lambda x: self.queue_draw())
         App().player.connect("status-changed", self.__on_player)
         App().player.connect("current-changed", self.__on_player)
 
-    def say(self, name, artists, key):
+    def say(self, name, artists, key, record=""):
         """
             Show a song, if this is the moment for it
             @param name as str
             @param artists as str
             @param key as str/None => whose picture
+            @param record as str => the record's name: without a picture
+                   its colour goes by it
             @return bool
         """
         window = App().main_window
@@ -98,6 +103,7 @@ class Strip(Gtk.Window):
         if is_screen_filled(self):
             return False
         self.__song = (name, artists, key)
+        self.__record = record or name
         if not self.get_visible() or self.__goes:
             self.__came = now()
             self.__is_pointed = False
@@ -294,8 +300,10 @@ class Strip(Gtk.Window):
             cr.stroke()
         rounded(cr, 0, 0, WIDE, HIGH, 8)
         cr.clip()
-        cr.set_source_rgb(*tone(cover.color if cover else "#4a5568", 0.17,
-                                0.36))
+        cr.set_source_rgb(*tone(
+            cover.color if cover else accent.left_by(self.__record, "#4a5568")
+            if key and self.__covers.is_missing(key) else "#4a5568", 0.17,
+            0.36))
         cr.paint()
         if cover is not None:
             cr.save()

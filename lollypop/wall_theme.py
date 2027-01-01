@@ -18,6 +18,8 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo  # noqa: 
 from colorsys import hls_to_rgb, rgb_to_hls  # noqa: E402
 from math import pi  # noqa: E402
 
+from lollypop.wall_accent import accent  # noqa: E402
+
 """
     How the wall looks: its colours, its letters, its icons and its easing.
     The mock-up it follows: design/mockups/layout-5.html
@@ -28,7 +30,7 @@ from math import pi  # noqa: E402
 # bus by (dev/install-menu.sh reads both). The library's folder: define.py
 NAME = "Canzone"
 IDENTITY = "org.digitalenchanter.Canzone"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 HOME = "https://digitalenchanter.org/apps/canzone/"
 # How it introduces itself to the encyclopaedias it asks
 AGENT = "%s/%s ( %s )" % (NAME, VERSION, HOME)
@@ -48,12 +50,63 @@ GROWN = 0.965
 GROW_MS = 220     # a cover under the mouse
 MOVE_MS = 280     # the covers making room for an opened one
 
+# Its edge is the window's own. A theme's shadow is black, and on a dark desktop
+# nobody sees that: so a fine line around it, and in front a glow in the
+# colour the desktop marks things with (the theme says it, and says it again
+# when it changes). Both states take the same room, or the window would jump,
+# and no more than Mint's own shadow does: GTK keeps nearly three times the
+# blur free, and MATE pushes a window aside whose empty margin leaves the screen.
+# The window inside is rounded as the line around it is: some themes round it
+# less, as KDE's, or not at all, as Mint's L, and the line would have gaps.
+# One that lies against an edge of the screen is square ("tiled", or on GNOME
+# by the side it lies at)
+SIDES = ["", "-top", "-bottom", "-left", "-right"]
+
+
+def colours():
+    """
+        The colours that change while it runs, as the style rules know them:
+        the edge's, which is the desktop's own or else the theme's, and what
+        is chosen, what stands on it and the closing cross, which are white,
+        dark and grey unless somebody chose the desktop's colour for them
+        @return str
+    """
+    (mark, on) = accent.marked
+    return "".join("@define-color wall_%s %s;\n" % pair for pair in (
+        ("edge", accent.of_desktop or "@theme_selected_bg_color"),
+        ("mark", mark), ("on_mark", on),
+        ("cross", accent.thin if accent.is_chosen else TEXT2)))
+
+
+# The window carries the theme's colour in a place where nothing is drawn, the
+# colour of an outline it doesn't have: so its style changes when the theme's
+# colour does, also when only a sheet of colours is read anew, as KDE does
+# it, and wall_accent hears of it
 CSS = """
-window.wall { background-color: #0d0e10; color: #eef0f3; }
+window.wall { background-color: #0d0e10; color: #eef0f3;
+  outline-color: @theme_selected_bg_color; }
+window.wall.csd.unified, window.wall.csd decoration { border-radius: 8px; }
+window.wall.csd decoration { box-shadow:
+  0 0 0 1px alpha(mix(@wall_edge, #eef0f3, 0.25), 0.55),
+  0 0 9px 1px alpha(@wall_edge, 0.55),
+  0 3px 9px 1px rgba(0, 0, 0, 0.5); }
+window.wall.csd decoration:backdrop { box-shadow:
+  0 0 0 1px rgba(169, 174, 183, 0.32), 0 0 9px 1px transparent,
+  0 3px 9px 1px rgba(0, 0, 0, 0.4); }
+""" + "".join("""
+window.wall.csd.tiled%(side)s { border-radius: 0; }
+window.wall.csd.tiled%(side)s decoration,
+window.wall.csd.tiled%(side)s decoration:backdrop { border-radius: 0; box-shadow:
+  0 0 0 1px rgba(169, 174, 183, 0.32), 0 0 0 20px transparent; }
+""" % {"side": side} for side in SIDES) + """
+window.wall.csd.maximized, window.wall.csd.fullscreen { border-radius: 0; }
+window.wall.csd.maximized decoration, window.wall.csd.fullscreen decoration {
+  border-radius: 0; box-shadow: none; }
 .wall headerbar { background: none; background-image: none; border: 0;
   box-shadow: none; min-height: 62px; padding: 0 6px 0 8px; }
 .wall headerbar button.titlebutton { color: #a9aeb7; background: none;
   border: 0; box-shadow: none; margin: 0; padding: 6px; }
+.wall headerbar button.titlebutton.close { color: @wall_cross; }
 .wall headerbar button.titlebutton:hover { color: #ffffff; }
 .wall .corner { background-color: rgba(18, 20, 24, 0.90);
   border-radius: 24px; padding: 6px 2px; }
@@ -74,7 +127,7 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall button.place { min-width: 40px; min-height: 40px; margin: 0 4px; }
 .wall button.turns { border-radius: 10px; }
 .wall button.turns.here, .wall button.turns.here:hover {
-  background-color: #eef0f3; }
+  background-color: @wall_mark; }
 .wall.keys button.icon:focus { box-shadow: inset 0 0 0 2px #7a808a; }
 .wall scrolledwindow, .wall viewport, .wall clamp { background: none; }
 .wall entry.find { background: rgba(255, 255, 255, 0.085);
@@ -128,13 +181,13 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall switch { background: #3a3f47; background-image: none; border: 0;
   border-radius: 14px; box-shadow: none; min-width: 48px; min-height: 28px;
   font-size: 1px; color: transparent; }
-.wall switch:checked { background: #eef0f3; }
+.wall switch:checked { background: @wall_mark; }
 .wall.keys switch:focus { box-shadow: 0 0 0 2px #7a808a; }
 .wall switch image { color: transparent; }
 .wall switch slider { background: #a9aeb7; background-image: none; border: 0;
   border-radius: 11px; box-shadow: none; min-width: 22px; min-height: 22px;
   margin: 3px; }
-.wall switch:checked slider { background: #111316; }
+.wall switch:checked slider { background: @wall_on_mark; }
 .wall .choice { background: rgba(255, 255, 255, 0.1);
   border-radius: 19px; }
 .wall .along { background: none; border: 0; }
@@ -142,14 +195,15 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
   border-radius: 19px; box-shadow: none; color: #a9aeb7; font-size: 14px;
   min-height: 38px; padding: 0 18px; text-shadow: none; }
 .wall .choice button:hover { color: #ffffff; }
-.wall .choice button:checked { background: #eef0f3; color: #111316; }
+.wall .choice button:checked { background: @wall_mark;
+  color: @wall_on_mark; }
 .wall.keys .choice button:focus { box-shadow: 0 0 0 2px #7a808a; }
 .wall button.letter { background: none; background-image: none;
   border: 2px solid transparent; border-radius: 8px; box-shadow: none;
   color: #a9aeb7; font-size: 13px; padding: 5px 5px 3px; }
 .wall button.letter:hover { background: rgba(255, 255, 255, 0.08);
   color: #eef0f3; }
-.wall button.letter:checked { border-color: #eef0f3; color: #eef0f3; }
+.wall button.letter:checked { border-color: @wall_mark; color: #eef0f3; }
 .wall.keys button.letter:focus { background: rgba(255, 255, 255, 0.08); }
 .wall button.tile, .wall button.chapter, .wall button.swatch {
   background: none; background-image: none; border: 0; box-shadow: none;
@@ -157,7 +211,9 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall button.tile .picture { background: #202329; border-radius: 16px; }
 .wall button.tile.small .picture { border-radius: 14px; }
 .wall button.tile:hover .picture { background: #2a2e36; }
-.wall button.tile:checked .picture { background: #eef0f3; }
+.wall button.tile:checked .picture { background: @wall_mark; }
+.wall.tinted button.tile.petals:checked .picture { background: #202329;
+  box-shadow: inset 0 0 0 3px @wall_mark; }
 .wall.keys button.tile:focus .picture { box-shadow: 0 0 0 2px #7a808a; }
 .wall button.swatch { border-radius: 9px; }
 .wall button.swatch label { color: #a9aeb7; font-size: 13px; }
@@ -172,7 +228,7 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall button.chapter:hover { background: rgba(255, 255, 255, 0.06); }
 .wall.keys button.chapter:focus { box-shadow: inset 0 0 0 2px #7a808a; }
 .wall button.chapter .sign { border-radius: 10px; }
-.wall button.chapter:checked .sign { background: #eef0f3; }
+.wall button.chapter:checked .sign { background: @wall_mark; }
 .wall button.chapter .head { color: #cfd3d9; font-size: 15.5px; }
 .wall button.chapter:hover .head, .wall button.chapter:checked .head {
   color: #ffffff; }
@@ -200,6 +256,7 @@ window.wall { background-color: #0d0e10; color: #eef0f3; }
 .wall flowboxchild { padding: 0; } .wall flowboxchild:hover {
   background: none; }
 .wall .empty { color: #a9aeb7; font-size: 16px; }
+.wall.keys .nothing button.pill:focus { box-shadow: 0 0 0 2px #7a808a; }
 """
 
 # Lines on a 24 by 24 ground, all in one stroke width
@@ -421,6 +478,27 @@ def write(widget, cr, text, x, y, width, size=14, color=TEXT, bold=False,
     """
     if width < 6:
         return (0, 0)
+    layout = laid(widget, text, width, size, bold, lines, markup)
+    if right:
+        layout.set_alignment(Pango.Alignment.RIGHT)
+    cr.set_source_rgba(*rgb(color), alpha)
+    cr.move_to(x, y)
+    PangoCairo.show_layout(cr, layout)
+    return layout.get_pixel_size()
+
+
+def laid(widget, text, width, size, bold, lines, markup=False):
+    """
+        Words as they will stand, cut with dots where they don't fit
+        @param widget as Gtk.Widget
+        @param text as str
+        @param width as float
+        @param size as float (px)
+        @param bold as bool
+        @param lines as int
+        @param markup as bool
+        @return Pango.Layout
+    """
     layout = widget.create_pango_layout("" if markup else text)
     if markup:
         layout.set_markup(text, -1)
@@ -433,12 +511,26 @@ def write(widget, cr, text, x, y, width, size=14, color=TEXT, bold=False,
     if lines > 1:
         layout.set_wrap(Pango.WrapMode.WORD_CHAR)
         layout.set_height(-lines)
-    if right:
-        layout.set_alignment(Pango.Alignment.RIGHT)
-    cr.set_source_rgba(*rgb(color), alpha)
-    cr.move_to(x, y)
-    PangoCairo.show_layout(cr, layout)
-    return layout.get_pixel_size()
+    return layout
+
+
+def fitting(widget, text, width, size, least, lines, bold=True):
+    """
+        How large a name can be written and still be whole: as large as
+        wanted, or smaller step by step, never smaller than the least
+        @param widget as Gtk.Widget
+        @param text as str
+        @param width as float
+        @param size as float (px) => wanted
+        @param least as float (px)
+        @param lines as int
+        @param bold as bool
+        @return float (px)
+    """
+    while size > least and width >= 6 and\
+            laid(widget, text, width, size, bold, lines).is_ellipsized():
+        size = max(least, size * 0.93)
+    return size
 
 
 def star(cr, x, y, size, filled, color="#ffffff", alpha=1):
@@ -563,6 +655,10 @@ class IconButton(Gtk.Button):
         self.add(self.__image)
         self.connect("state-flags-changed", self.__update)
         self.connect("notify::scale-factor", self.__update)
+        if self.__turns:
+            # Its colour may be the desktop's, and that changes
+            told = accent.connect("changed", self.__update)
+            self.connect("destroy", lambda x: accent.disconnect(told))
         self.__update()
 
     def set_icon(self, name, tip=None):
@@ -606,8 +702,9 @@ class IconButton(Gtk.Button):
         """
         bright = self.__on or self.get_state_flags() & (
             Gtk.StateFlags.PRELIGHT | Gtk.StateFlags.FOCUSED)
+        dark = accent.marked[1] if accent.is_chosen else GROUND
         self.__image.set_from_surface(
-            icon(self.__name, self.__size, GROUND if self.__turns and
+            icon(self.__name, self.__size, dark if self.__turns and
                  self.__on else "#ffffff" if bright else TEXT2,
                  self.get_scale_factor(), self.get_window()))
 

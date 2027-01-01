@@ -21,10 +21,10 @@ No account, no advertising, no counting of what you do. The web is asked only wh
 Linux Mint, Ubuntu, Debian: take `canzone_…_all.deb` from the [releases](../../releases) or from [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/), then
 
 ```bash
-sudo apt install ./canzone_1.3.0_all.deb
+sudo apt install ./canzone_1.4.0_all.deb
 ```
 
-It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13, and under KDE, Xfce and MATE. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
+It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13, and under KDE, Xfce and MATE. On KDE its window casts the shadow you chose for your windows, in Klassy or in Breeze. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.
 
 Canzone for Android is on its way to Google Play. It is a program of its own, and its code is not in here.
 

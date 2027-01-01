@@ -29,6 +29,7 @@ from lollypop.wall_order import SAYS, WAYS, signs_of
 from lollypop.wall_shapes import (
     LOOSE, NAMES, PICTURE, SIDE, SPHERE, WALL, Sphere, Stones, around,
     at_side, cells_for, columns_of, compose, looked_at, reach, seen_at, turned)
+from lollypop.wall_accent import MAKER, accent
 from lollypop.wall_theme import (
     GROW_MS, GROWN, REST, TEXT, TEXT2, IconButton, ease, icon, now, rgb,
     rounded, wheel)
@@ -171,6 +172,15 @@ class Loader:
         self.__bell = Condition()
         self.__small = deque()
         self.__fine = []
+        # What is painted anew because its colour is another, or because a
+        # picture came for it, before all else
+        self.__anew = deque()
+        # How often the colour of the names changed: a name painted before
+        # the last time is never handed over
+        self.__round = 0
+        # Who has no picture: their names hang there, and nobody looks for
+        # a picture again until one comes
+        self.bare = set()
         self.__told = False
         self.__painter = Painter(covers)
         self.letters = "divider"
@@ -194,6 +204,36 @@ class Loader:
                 self.__fine = list(fine)
             self.__bell.notify_all()
 
+    def paint_anew(self, wanted):
+        """
+            Paint again what hangs there without a picture: its colour is
+            another. Names in the colour before that wait to be handed over
+            are thrown away, and those being painted never arrive. Whatever
+            else was asked for stays asked for
+            @param wanted as [(int, bool, int, str, Tile)] => page, True for
+                   a fine one, cover. Only those without a picture count
+            @return the same => those that are painted
+        """
+        with self.__bell:
+            self.__round += 1
+            wanted = [w for w in wanted if w[3] in self.bare]
+            self.__anew = deque([w for w in self.__anew
+                                 if w[3] not in self.bare] + wanted)
+            rest = [r for r in self.ready if not r[6]]
+            self.ready.clear()
+            self.ready.extend(rest)
+            self.__bell.notify_all()
+        return wanted
+
+    def load_again(self, wanted):
+        """
+            A picture came for somebody whose name hangs there
+            @param wanted as [(int, bool, int, str, Tile)] => see paint_anew
+        """
+        with self.__bell:
+            self.__anew.extend(wanted)
+            self.__bell.notify_all()
+
     def heard(self):
         """
             What was ready is being taken
@@ -203,26 +243,51 @@ class Loader:
     def __work(self):
         while True:
             with self.__bell:
-                while not self.__fine and not self.__small:
+                while not self.__fine and not self.__small and\
+                        not self.__anew:
                     self.__bell.wait()
-                is_fine = bool(self.__fine)
-                (page, i, key, tile) = self.__fine.pop() if is_fine else\
-                    self.__small.popleft()
-            levels = tiny = None
-            try:
-                side = 320 if is_fine else 64
-                pixbuf = self.__painter.pixbuf(
-                    tile, 320 if is_fine else 160, self.letters,
-                    self.thin) if\
-                    tile.kind == "mark" else self.__covers.load(
-                    key, 320 if is_fine else self.__covers.size) or\
-                    named(tile.name, tile.artists)
-                levels = pyramid(pixbuf, side)
-                if not is_fine:
-                    tiny = points(pixbuf, 3)
-            except Exception as e:
-                Logger.warning("Loader::__work(): %s: %s", key, e)
-            self.ready.append((page, is_fine, i, key, levels, tiny))
+                anew = bool(self.__anew)
+                if anew:
+                    (page, is_fine, i, key, tile) = self.__anew.popleft()
+                else:
+                    is_fine = bool(self.__fine)
+                    (page, i, key, tile) = self.__fine.pop() if is_fine\
+                        else self.__small.popleft()
+                number = self.__round
+            while True:
+                levels = tiny = None
+                is_name = False
+                try:
+                    side = 320 if is_fine else 64
+                    if tile.kind == "mark":
+                        pixbuf = self.__painter.pixbuf(
+                            tile, 320 if is_fine else 160, self.letters,
+                            self.thin)
+                    else:
+                        pixbuf = None if key in self.bare else\
+                            self.__covers.load(
+                                key, 320 if is_fine else self.__covers.size)
+                        if pixbuf is None:
+                            self.bare.add(key)
+                            pixbuf = named(tile.name, tile.artists)
+                            is_name = True
+                    levels = pyramid(pixbuf, side)
+                    if not is_fine:
+                        tiny = points(pixbuf, 3)
+                except Exception as e:
+                    Logger.warning("Loader::__work(): %s: %s", key, e)
+                with self.__bell:
+                    late = is_name and number != self.__round
+                    number = self.__round
+                    if not late:
+                        self.ready.append((page, is_fine, i, key, levels,
+                                           tiny, is_name))
+                # A name in a colour that is gone: whoever asked for all of
+                # them anew has asked again, anything else is painted again
+                if not late or anew:
+                    break
+            if late:
+                continue
             if not self.__told:
                 self.__told = True
                 # Before the next drawing: a slow window would never get to it
@@ -348,6 +413,10 @@ class Space(Gtk.Overlay):
         self.__words.connect("draw", self.__on_draw_words)
         self.connect("size-allocate", self.__on_size)
         canvas.connect("hung", lambda x: self.__on_hung())
+        covers.connect("loaded", self.__on_cover)
+        accent.connect("changed", self.__on_accent)
+        # Covers whose names are painted in another colour, and not here yet
+        self.__anew = set()
 
 #######################
 # THE SHAPE           #
@@ -885,6 +954,7 @@ class Space(Gtk.Overlay):
         self.__slots.clear()
         self.__asked.clear()
         self.__none.clear()
+        self.__anew.clear()
         self.__grows.clear()
         self.__hover = None
         self.__playing = None
@@ -996,7 +1066,7 @@ class Space(Gtk.Overlay):
         (small, fine) = (60, 5)
         self.__screen.current()
         while ready and small and fine:
-            (page, is_fine, i, key, levels, tiny) = ready.popleft()
+            (page, is_fine, i, key, levels, tiny, is_name) = ready.popleft()
             if page != self.__page:
                 continue
             if is_fine:
@@ -1015,7 +1085,8 @@ class Space(Gtk.Overlay):
                     self.__dress(gone)
                 self.__slots[i] = slot
                 self.__scene.put_fine(slot, levels)
-                self.__sharpening[i] = time
+                if self.__fine[i] < 1:
+                    self.__sharpening[i] = time
                 fine -= 1
             else:
                 if levels is None:
@@ -1029,8 +1100,57 @@ class Space(Gtk.Overlay):
                         self.__smalls.popitem(last=False)
                 self.__scene.put_small(i, levels)
                 self.__tiny[i] = tiny
-                self.__coming[i] = time
+                # One that hangs there and only changed its colour stays
+                if self.__shown[i] < 1:
+                    self.__coming[i] = time
+                if i in self.__anew:
+                    self.__anew.discard(i)
+                    if not self.__anew and self.__picture:
+                        # The big picture is laid with the colours of now
+                        self.__picture_of = None
+                        self.__compose()
                 small -= 1
+
+    def __on_cover(self, covers, key):
+        """
+            A picture came for somebody who had none
+            @param covers as Covers
+            @param key as str
+        """
+        if self.__loader is None or key not in self.__loader.bare or\
+                covers.is_missing(key):
+            return
+        self.__loader.bare.discard(key)
+        self.__smalls.pop(key, None)
+        if self.__active:
+            # Its name hangs there: the picture takes its place
+            self.__loader.load_again(
+                [(self.__page, fine, i, key, self.__tiles[i])
+                 for fine in (False, True)
+                 for (i, k) in enumerate(self.__keys)
+                 if k == key and (not fine or i in self.__slots)])
+
+    def __on_accent(self, *ignore):
+        """
+            Another colour, or grey again: the names that hang where a cover
+            is missing are painted anew, and nothing else is touched
+        """
+        if self.__loader is None:
+            return
+        # As it is now: the loader's threads go on adding to it
+        for key in set(self.__loader.bare):
+            self.__smalls.pop(key, None)
+        if not self.__active:
+            return
+        # A fine one that was asked for may be among the names thrown away
+        painted = self.__loader.paint_anew(
+            [(self.__page, fine, i, key, self.__tiles[i])
+             for fine in (False, True)
+             for (i, key) in enumerate(self.__keys)
+             if self.__tiles[i].kind != "mark" and
+             (not fine or i in self.__slots or i in self.__asked)])
+        self.__anew = {i for (page, fine, i, key, tile) in painted
+                       if not fine and self.__shown[i]}
 
     def __want_small(self, shape=None):
         """
@@ -2441,22 +2561,29 @@ def named(name, artists, side=320):
     """
     surface = cairo.ImageSurface(cairo.FORMAT_RGB24, side, side)
     cr = cairo.Context(surface)
-    cr.set_source_rgb(*rgb("#202329"))
+    cr.set_source_rgb(*accent.tile(name, "#202329"))
     cr.paint()
     top = side * 0.075
-    for (text, size, color) in ((name, 0.092, TEXT), (artists, 0.075,
-                                                      TEXT2)):
-        if not text or text == name and size < 0.09:
+    # On a colour the name is the cover, as large as on the wall, or as
+    # large as it is whole
+    for (text, size, color) in ((name, 0.125, TEXT), (artists, 0.077, MAKER))\
+            if accent.is_chosen else ((name, 0.092, TEXT),
+                                      (artists, 0.075, TEXT2)):
+        if not text or text == name and color != TEXT:
             continue
         layout = PangoCairo.create_layout(cr)
         font = Pango.FontDescription("Ubuntu, sans-serif")
-        font.set_absolute_size(side * size * Pango.SCALE)
-        layout.set_font_description(font)
         layout.set_wrap(Pango.WrapMode.WORD_CHAR)
         layout.set_ellipsize(Pango.EllipsizeMode.END)
         layout.set_width(int(side * 0.85 * Pango.SCALE))
         layout.set_height(int(side * 0.5 * Pango.SCALE))
         layout.set_text(text, -1)
+        while True:
+            font.set_absolute_size(side * size * Pango.SCALE)
+            layout.set_font_description(font)
+            if size <= 0.092 or not layout.is_ellipsized():
+                break
+            size = max(0.092, size * 0.93)
         cr.move_to(side * 0.075, top)
         cr.set_source_rgb(*rgb(color))
         PangoCairo.show_layout(cr, layout)

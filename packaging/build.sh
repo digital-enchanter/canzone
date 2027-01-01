@@ -30,7 +30,7 @@ Architecture: all
 Maintainer: Digital Enchanter <contact@digitalenchanter.org>
 Installed-Size: $(du -sk "$D/usr" | cut -f1)
 Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, python3-cairo, python3-gst-1.0, python3-pil, python3-numpy, python3-mutagen, gir1.2-gtk-3.0, gir1.2-handy-1, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gir1.2-totemplparser-1.0, gir1.2-soup-3.0, gir1.2-secret-1, librsvg2-common, gstreamer1.0-plugins-good, gstreamer1.0-libav, dconf-gsettings-backend | gsettings-backend
-Recommends: gir1.2-gudev-1.0
+Recommends: gir1.2-gudev-1.0, gstreamer1.0-plugins-ugly
 Suggests: adb
 Homepage: https://digitalenchanter.org/apps/canzone/
 Description: your music as a wall of covers

@@ -29,6 +29,7 @@ from lollypop.wall_icon import pixbuf, wear
 from lollypop.wall_letters import KINDS, Painter
 from lollypop.wall_news import is_newer
 from lollypop.wall_order import AZ
+from lollypop.wall_accent import accent, rgb
 from lollypop.wall_theme import (
     NAME, TEXT, TEXT2, VERSION, IconButton, icon, rounded)
 from lollypop.wall_tiles import (
@@ -106,6 +107,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         # What gets smaller in a narrow page, what turns with the line, and
         # what needs the internet
         self.__at = None
+        self.__least = None
         self.__sized = []
         self.__pairs = []
         self.__turning = []
@@ -119,8 +121,9 @@ class SettingsPage(Gtk.ScrolledWindow):
         self.__body = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
         self.__body.get_style_context().add_class("prefs")
         self.__body.set_margin_top(72)
-        # The fullest part just fits a window of 1280 by 800
-        self.__body.set_margin_bottom(40)
+        # The fullest part just fits a window of 1280 by 800, with the line
+        # at the right
+        self.__body.set_margin_bottom(22)
         self.__body.pack_start(self.__list, False, False, 0)
         self.__body.pack_start(self.__parts, True, True, 0)
         self.chapters = {}
@@ -150,7 +153,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self.add(clamp)
         # The page goes along when the keyboard leaves what is seen
         clamp.set_focus_vadjustment(self.get_vadjustment())
-        self.__fit(0)
+        self.__fit(len(WIDTHS) - 1)
         self.connect("size-allocate", self.__on_size)
         self.connect("notify::scale-factor", self.__on_side)
         settings = App().settings
@@ -173,6 +176,21 @@ class SettingsPage(Gtk.ScrolledWindow):
         self.tell(App().settings.get_value("news-told").get_string())
         self.__told.clear()
         self.__look_after(self.part)
+
+    def do_get_preferred_width(self):
+        """
+            What it needs with everything at its smallest. In a wide window
+            all of it is large and would need more, and no window can be
+            narrower than the widest of its pages, the hidden ones too: with
+            the line beside them that was 842 px, where 760 are promised
+            @return (int, int)
+        """
+        (least, natural) = Gtk.ScrolledWindow.do_get_preferred_width(self)
+        if self.__at == len(WIDTHS) - 1:
+            self.__least = least
+        elif self.__least is not None:
+            least = min(least, self.__least)
+        return (least, natural)
 
     @property
     def part(self):
@@ -489,7 +507,8 @@ class SettingsPage(Gtk.ScrolledWindow):
     def __make_letters(self, part):
         """
             The letters between the covers: how they are painted, and how
-            wide they are
+            wide they are. Beside them, where there is room: what stands
+            where a cover is missing
             @param part as Gtk.Box
         """
         title = "The letters between the covers"
@@ -519,10 +538,18 @@ class SettingsPage(Gtk.ScrolledWindow):
                                self.__on_square)
         widths.set_valign(Gtk.Align.END)
         self.__size_letters()
-        group = self.__group(part, title, 0)
-        # They keep to the pages' width, not to a column's
-        group.set_halign(Gtk.Align.FILL)
-        group.add(Pair(box, widths, 32, 14))
+        row = Pair(box, widths, 32, 14)
+        group = self.__group(None, title, row)
+        group.add(row)
+        self.__pair(part, group, self.__pictures(
+            "Where a cover is missing",
+            [("missing-desktop", "Your desktop's colour"),
+             ("missing-grey", "Grey")],
+            "small", "wall-missing", ["desktop", "grey"],
+            ["Tiles in shades of your desktop's accent colour, with the "
+             "record's name large on them. Buttons that are switched on "
+             "take the colour too.",
+             "A grey tile with the record's name. What is chosen is white."]))
         where = "Where the covers hang by name; by date they are the months. "
         caption = Caption(
             (letters, [where + ("This one is the same for every letter."
@@ -551,6 +578,9 @@ class SettingsPage(Gtk.ScrolledWindow):
             inside = Gtk.Box.new(Gtk.Orientation.VERTICAL, 6)
             area = Gtk.DrawingArea()
             area.connect("draw", self.__on_draw_swatch, name, button)
+            # The chosen one is framed in the colour of what is chosen
+            told = accent.connect("changed", lambda x, a=area: a.queue_draw())
+            area.connect("destroy", lambda a, t=told: accent.disconnect(t))
             button.connect("state-flags-changed",
                            lambda b, flags, a: a.queue_draw(), area)
             self.__sized.append((lambda size, a=area: a.set_size_request(
@@ -809,6 +839,10 @@ class SettingsPage(Gtk.ScrolledWindow):
             button = Gtk.RadioButton()
             button.set_mode(False)
             button.get_style_context().add_class("tile")
+            # Its petals are orange, yellow and red, and a desktop's colour
+            # may be one of them: chosen on a colour, it keeps its dark
+            # ground and gets a frame
+            button.get_style_context().add_class("petals")
             inside = Gtk.Box.new(Gtk.Orientation.VERTICAL, 8)
             image = Gtk.Image()
             image.get_style_context().add_class("picture")
@@ -1126,7 +1160,9 @@ class SettingsPage(Gtk.ScrolledWindow):
         cr.fill_preserve()
         (on, near) = (button.get_active(), button.get_state_flags() &
                       Gtk.StateFlags.PRELIGHT)
-        cr.set_source_rgba(1, 1, 1, 0.94 if on else 0.5 if near else 0.2)
+        cr.set_source_rgba(*(rgb(accent.marked[0]) if on and
+                             accent.is_chosen else (1, 1, 1)),
+                           0.94 if on else 0.5 if near else 0.2)
         cr.set_line_width(3 if on else 2)
         cr.stroke()
         if name == "cover":

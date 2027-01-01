@@ -19,10 +19,12 @@ from math import ceil, exp
 from PIL import Image
 
 from lollypop.wall_letters import needs, paint
+from lollypop.wall_accent import MAKER, accent
 from lollypop.wall_library import Tile
 from lollypop.wall_theme import (
     GROWN, GROW_MS, MOVE_MS, PITCH, REST, TEXT, TEXT2,
-    disc, ease, icon, ms, now, rgb, rounded, star, tone, wheel, write)
+    disc, ease, fitting, icon, ms, now, rgb, rounded, star, tone, wheel,
+    write)
 
 ROW = 32          # a song in an opened album
 LONG_ROW = 46     # a song in a list, with its picture
@@ -134,6 +136,7 @@ class WallCanvas(Gtk.DrawingArea):
         self.connect("realize", lambda x: self.__set_sizes())
         self.connect("notify::scale-factor", lambda *x: self.__set_sizes())
         self.__covers.connect("loaded", self.__on_loaded)
+        accent.connect("changed", lambda x: self.queue_draw())
 
     def show_tiles(self, tiles, heads=[], empty="", all_starred=False,
                    shelved=False, whole=False):
@@ -952,10 +955,24 @@ class WallCanvas(Gtk.DrawingArea):
         if cover is None and big:
             cover = self.__covers.get(key)
         if cover is None:
+            # Grey while it is on its way. If there is none, grey too, or
+            # for whoever chose it a shade of the desktop's colour, and then
+            # the name is the cover, as large as one. A long name is written
+            # smaller, down to the grey tile's size, until it is whole
+            missing = self.__covers.is_missing(key)
             cr.rectangle(x, y, size, size)
-            cr.set_source_rgba(*rgb("#1d2025"), alpha)
+            cr.set_source_rgba(*(accent.tile(name or key[1:], "#1d2025")
+                                 if missing else rgb("#1d2025")), alpha)
             cr.fill()
-            if self.__covers.is_missing(key) and size > 100:
+            if missing and size > 100 and accent.is_chosen:
+                large = fitting(self, name, size - 28, max(15, size / 8),
+                                15, 3)
+                (w, h) = write(self, cr, name, x + 14, y + 12, size - 28,
+                               large, TEXT, True, alpha, lines=3)
+                write(self, cr, artists, x + 14, y + 18 + h, size - 28,
+                      min(large, max(13, size / 13)), MAKER, False, alpha,
+                      lines=2)
+            elif missing and size > 100:
                 (w, h) = write(self, cr, name, x + 14, y + 14, size - 28,
                                15, TEXT, True, alpha, lines=3)
                 write(self, cr, artists, x + 14, y + 20 + h, size - 28, 13,
@@ -1051,7 +1068,9 @@ class WallCanvas(Gtk.DrawingArea):
         side = 2 * self.__pitch * (1 - (1 - REST) / 2)
         side = min(w, h, 2 * self.__pitch - self.__pitch * (1 - REST))
         cover = self.__covers.get(tile.key)
-        ground = tone(cover.color, 0.17, 0.38) if cover else rgb("#23262b")
+        ground = tone(cover.color, 0.17, 0.38) if cover else accent.shade(
+            tile.name, 0.17, 0.42, "#23262b", ("#c9ced6",)) if\
+            self.__covers.is_missing(tile.key) else rgb("#23262b")
         cr.save()
         cr.rectangle(x, y, w, h)
         cr.clip()
@@ -1251,7 +1270,9 @@ class WallCanvas(Gtk.DrawingArea):
                 cr.restore()
             else:
                 cr.rectangle(x + 16, line + 4, 36, 36)
-                cr.set_source_rgb(*rgb("#2a2d33"))
+                cr.set_source_rgb(*(accent.tile(row.record, "#2a2d33")
+                                    if self.__covers.is_missing(row.key)
+                                    else rgb("#2a2d33")))
                 cr.fill()
             inner = w - 64 - 130
             write(self, cr, row.name, x + 64, line + 13, inner * 0.54, 14,

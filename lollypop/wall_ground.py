@@ -16,6 +16,7 @@ from gi.repository import GLib
 from threading import Thread
 
 from lollypop.logger import Logger
+from lollypop.wall_accent import brightness, named
 from lollypop.wall_theme import GROUND, ease, now, rgb, tone
 
 """
@@ -34,6 +35,7 @@ GROUNDS = (("black", "Black", (GROUND,)),
            # The colour of what plays, and it goes with the music
            ("cover", "The cover", ()))
 SLOWLY = 900     # ms from one ground to the next
+PANEL = "#181a1d"    # the tool's panel as it lies on the black one
 
 
 def colors_of(name, color=None):
@@ -49,6 +51,18 @@ def colors_of(name, color=None):
     color = color or "#5a6472"
     return [tuple(round(v * 255) for v in tone(color, light, strength))
             for (light, strength) in ((.27, .5), (.125, .42), (.035, .3))]
+
+
+def lightest(name, color=None):
+    """
+        The lightest that lies behind a button: the ground's upper left, or
+        on a dark one the tool's panel. What is chosen has to be seen on it
+        @param name as str => see GROUNDS
+        @param color as str/None => of the cover that plays
+        @return str
+    """
+    return max([named([v / 255 for v in c]) for c in colors_of(name, color)] +
+               [PANEL], key=brightness)
 
 
 def diagonal(colors, w, h):

@@ -20,7 +20,9 @@ from lollypop.define import App, ArtBehaviour
 from lollypop.logger import Logger
 from lollypop.objects_album import Album
 from lollypop.wall_names import credits
-from lollypop.wall_theme import disc, ease, icon, now, rgb, write
+from lollypop.wall_accent import MAKER, accent
+from lollypop.wall_theme import (
+    disc, ease, fitting, icon, now, rgb, write)
 
 ROLL_MS = 420     # rolling down over the wall
 BACK_MS = 280     # and up again
@@ -37,12 +39,14 @@ class Layer:
         What one song puts on the stage, ready to be drawn
     """
     __slots__ = ("track_id", "ground", "ground_size", "cover", "cover_size",
-                 "is_artist", "name", "artists", "since", "credit")
+                 "is_artist", "name", "artists", "since", "credit", "record")
 
-    def __init__(self, track_id, name, artists):
+    def __init__(self, track_id, name, artists, record=""):
         self.track_id = track_id
         self.name = name
         self.artists = artists
+        # What its record is called: without a cover the colour goes by it
+        self.record = record or name
         self.ground = self.cover = None
         self.ground_size = self.cover_size = (1, 1)
         self.is_artist = False
@@ -103,6 +107,7 @@ class Stage(Gtk.DrawingArea):
         App().player.connect("current-changed",
                              lambda x: self.show_playing())
         App().player.connect("status-changed", lambda x: self.queue_draw())
+        accent.connect("changed", lambda x: self.queue_draw())
         App().album_art.connect("album-artwork-changed",
                                 lambda *x: self.show_playing(True))
         App().artist_art.connect("artist-artwork-changed",
@@ -185,7 +190,8 @@ class Stage(Gtk.DrawingArea):
                                            else [])
         row = rows[0] if rows else None
         layer = Layer(track.id, row.name if row else track.name,
-                      row.artists if row else ", ".join(track.artists))
+                      row.artists if row else ", ".join(track.artists),
+                      row.record if row else "")
         album_id = row.album_id if row is not None and row.album else 0
         Thread(target=self.__make, args=(
             self.__asked, layer, album_id if row else track.album_id,
@@ -499,7 +505,10 @@ class Stage(Gtk.DrawingArea):
             cr.paint_with_alpha(alpha)
             cr.restore()
         else:
-            cr.set_source_rgba(*rgb("#15171a"), alpha)
+            # No picture to glow: dark, or the record's own shade
+            cr.set_source_rgba(*(rgb("#15171a") if layer.cover is not None
+                                 else accent.shade(layer.record, 0.2, 0.45,
+                                                   "#15171a", ())), alpha)
             cr.paint()
         self.__draw_shade(cr, layer, w, h, alpha)
         (x, y, side) = self.__cover_box(layer, w, h, top)
@@ -525,14 +534,20 @@ class Stage(Gtk.DrawingArea):
             cr.restore()
         else:
             cr.rectangle(x, y, side, side)
-            cr.set_source_rgba(*rgb("#1d2025"), alpha)
+            cr.set_source_rgba(*accent.tile(layer.record, "#1d2025"), alpha)
             cr.fill()
-            big = max(18, side * 0.07)
+            # On a colour the name is the cover, as large as on the wall,
+            # or as large as it is whole
+            big = small = max(18, side * 0.07)
+            if accent.is_chosen:
+                big = side / 8
+                small = fitting(self, layer.name, side * 0.84, big, small, 4)
             (tw, th) = write(self, cr, layer.name, x + side * 0.08,
-                             y + side * 0.08, side * 0.84, big, "#eef0f3",
+                             y + side * 0.08, side * 0.84, small, "#eef0f3",
                              True, alpha, lines=4)
             write(self, cr, layer.artists, x + side * 0.08,
-                  y + side * 0.1 + th, side * 0.84, big * 0.6, "#a9aeb7",
+                  y + side * 0.1 + th, side * 0.84, big * 0.6,
+                  MAKER if accent.is_chosen else "#a9aeb7",
                   False, alpha, lines=2)
 
     def __draw_shade(self, cr, layer, w, h, alpha):

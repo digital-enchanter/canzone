@@ -16,6 +16,7 @@ from re import finditer
 
 from lollypop.define import App
 from lollypop.search_index import plain
+from lollypop.wall_accent import accent
 from lollypop.wall_theme import (
     TEXT, TEXT2, ease, ms, now, rgb, rounded, wheel, write)
 
@@ -115,6 +116,7 @@ class Finds(Gtk.DrawingArea):
         entry.connect("focus-in-event", self.__on_asked)
         entry.connect("button-press-event", self.__on_asked)
         covers.connect("loaded", self.__on_loaded)
+        accent.connect("changed", lambda x: self.queue_draw())
 
     def close(self):
         """
@@ -447,7 +449,9 @@ class Finds(Gtk.DrawingArea):
             cr.paint()
         else:
             cr.rectangle(0, 0, 48, 48)
-            cr.set_source_rgb(*rgb("#2a2d33"))
+            cr.set_source_rgb(*(accent.tile(name, "#2a2d33")
+                                if self.__covers.is_missing(key)
+                                else rgb("#2a2d33")))
             cr.fill()
         cr.restore()
         write(self, cr, marked(name, self.__words), x + 68, y + 10,

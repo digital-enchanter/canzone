@@ -434,6 +434,11 @@
             <summary>What lies behind the covers</summary>
             <description>black, night, sea, moss, ember, rose, plum, or cover: the colour of what plays.</description>
         </key>
+        <key type="s" name="wall-missing">
+            <default>'desktop'</default>
+            <summary>What stands where a cover is missing</summary>
+            <description>grey, or desktop: shades of the colour the desktop marks things with, which what is chosen and the closing cross then have too.</description>
+        </key>
         <key type="s" name="wall-letters">
             <default>'divider'</default>
             <summary>How the letters between the covers look</summary>

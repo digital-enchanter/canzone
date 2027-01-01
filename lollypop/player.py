@@ -163,7 +163,9 @@ class Player(GObject.GObject, AlbumsPlayer, BinPlayer, AutoRandomPlayer,
                         self.pause()
                     position = load(open(LOLLYPOP_DATA_PATH + "/position.bin",
                                     "rb"))
-                    self.seek(position)
+                    # Asked at once, the player knows no place in the song
+                    # yet, and would begin at its beginning
+                    self.seek_loaded(position)
                 else:
                     Logger.debug("Player::restore_state(): track missing")
         except Exception as e:

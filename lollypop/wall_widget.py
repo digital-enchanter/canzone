@@ -16,6 +16,7 @@ from json import dumps
 from time import time
 
 from lollypop.define import App
+from lollypop.wall_accent import accent
 from lollypop.wall_theme import tone
 
 FOLLOW = 6        # how many of the songs that follow are told
@@ -54,6 +55,7 @@ class Desk(GObject.Object):
             player.connect(signal, lambda *x: self.tell())
         window.line.connect("changed", lambda x: self.tell())
         window.covers.connect("loaded", self.__on_loaded)
+        accent.connect("changed", lambda x: self.tell())
         self.tell()
 
     def tell(self):
@@ -81,7 +83,9 @@ class Desk(GObject.Object):
         for (i, piece) in enumerate(pieces[:FOLLOW + 1]):
             row = piece.row
             cover = self.__window.covers.get(row.key) if row else None
-            color = cover.color if cover is not None else "#4a5568"
+            color = cover.color if cover is not None else accent.left_by(
+                row.record, "#4a5568") if row and\
+                self.__window.covers.is_missing(row.key) else "#4a5568"
             songs.append({
                 "name": row.name if row else piece.track.name,
                 "artists": row.artists if row else "",

@@ -10,7 +10,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 from gettext import gettext as _
 from json import dump, load
@@ -167,6 +167,16 @@ class Row:
         self.duration = duration or 0
         self.starred = bool(loved & LovedFlags.LOVED)
         self.uri = uri
+
+    @property
+    def record(self):
+        """
+            What the record it is on is called, or the song itself if it is
+            on none: as the tile on the wall is called. Where there is no
+            cover, the colour goes by this name
+            @return str
+        """
+        return self.album or self.name
 
     @property
     def key(self):
@@ -918,9 +928,10 @@ class Library:
         for uri in App().settings.get_music_uris():
             for folder in folders:
                 condition += " AND tracks.uri NOT LIKE ? ESCAPE '|'"
-                start = "%s/%s/" % (uri.rstrip("/"),
-                                    GLib.uri_escape_string(folder, "/",
-                                                           True))
+                # Written as the scanner wrote it: letters like "ł" and
+                # signs like "&" look otherwise in an address
+                start = Gio.File.new_for_uri(uri).resolve_relative_path(
+                    folder).get_uri() + "/"
                 for sign in "|%_":
                     start = start.replace(sign, "|" + sign)
                 values.append(start + "%")

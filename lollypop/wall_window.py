@@ -40,13 +40,15 @@ from lollypop.wall_shapes import NAMES
 from lollypop.wall_space import Corner, Space
 from lollypop.wall_lookup import fetch
 from lollypop.wall_news import is_due, is_newer, newest
+from lollypop.wall_accent import accent
 from lollypop.wall_theme import (
-    AGENT, CSS, HOME, IDENTITY, NAME, VERSION, IconButton, icon)
+    AGENT, CSS, HOME, IDENTITY, NAME, VERSION, IconButton, colours, icon)
 from lollypop.wall_widget import Desk
 from lollypop import wall_order
 from lollypop.wall_together import Together
 from lollypop.wall_gallery import FEW, Gallery, Offer, pictures_offer
-from lollypop.wall_ground import Ground
+from lollypop.wall_ground import Ground, lightest
+from lollypop.wall_kde import Shadow
 
 PLACES = [("recent", "recent", "Everything"),
           ("favourites", "star", "Favourites"),
@@ -61,6 +63,8 @@ EMPTY = {
     "popular": "Nothing here yet. What you play most will hang here.",
     "playlists": "You have no playlists yet. Right-click a cover or a song "
                  "to start one."}
+# While the first reading goes on: covers, or on the page of songs, songs
+READING = "Reading your music\u2026 The first %s here in a moment."
 BEHIND = 20       # covers before the clicked one that stay in the queue
 AHEAD = 300
 
@@ -154,6 +158,21 @@ class WallWindow(Handy.ApplicationWindow):
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), provider,
             Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
+        # The colours that change while it runs have a sheet of their own,
+        # written anew whenever the desktop's colour or the choice is another
+        self.__colours = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), self.__colours,
+            Gtk.STYLE_PROVIDER_PRIORITY_USER + 11)
+
+        def on_choice(settings, *ignore):
+            accent.choose(settings.get_value("wall-missing").get_string() ==
+                          "desktop")
+        on_choice(App().settings)
+        App().settings.connect("changed::wall-missing", on_choice)
+        accent.connect("changed", self.__on_accent)
+        self.__on_accent()
+        accent.start(self, App().get_dbus_connection())
         self.get_style_context().add_class("wall")
         self.set_size_request(760, 420)
         self.__page = None
@@ -176,6 +195,8 @@ class WallWindow(Handy.ApplicationWindow):
         self.connect("map-event", self.__on_there)
         self.connect("key-press-event", self.__on_key_press)
         self.connect("button-release-event", self.__on_button_release)
+        # On KDE the shadow of the windows around it
+        self.__shadow = Shadow(self)
 
     def setup(self):
         """
@@ -277,6 +298,26 @@ class WallWindow(Handy.ApplicationWindow):
         self.__back.set_margin_start(20)
         self.__back.set_margin_top(20)
         self.__overlay.add_overlay(self.__back)
+        # An empty wall: one word in its middle, and the one thing to do
+        self.__nothing = Gtk.Box.new(Gtk.Orientation.VERTICAL, 18)
+        self.__nothing.get_style_context().add_class("nothing")
+        label = Gtk.Label(label="No music yet.")
+        label.get_style_context().add_class("empty")
+        self.__nothing.add(label)
+        self.__choose = Gtk.Button(label="Choose your music folder")
+        self.__choose.get_style_context().add_class("pill")
+        self.__choose.get_style_context().add_class("first")
+        self.__choose.set_halign(Gtk.Align.CENTER)
+        self.__choose.set_focus_on_click(False)
+        self.__choose.get_accessible().set_description(label.get_text())
+        self.__choose.connect("clicked", self.__on_choose)
+        self.__nothing.add(self.__choose)
+        self.__nothing.set_halign(Gtk.Align.CENTER)
+        self.__nothing.set_valign(Gtk.Align.CENTER)
+        self.__nothing.show_all()
+        self.__nothing.set_no_show_all(True)
+        self.__nothing.hide()
+        self.__overlay.add_overlay(self.__nothing)
         # The line lies across the top, or stands beside the page
         beside = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 0)
         self.__overlay.set_hexpand(True)
@@ -301,9 +342,10 @@ class WallWindow(Handy.ApplicationWindow):
         self.__over = Gtk.Overlay()
         self.__over.add(box)
         self.ground = Ground(self.__over, self.covers)
-        self.ground.on_color = self.settings.show_color
+        self.ground.on_color = self.__on_ground_color
         self.ground.choose(App().settings.get_value("wall-ground")
                            .get_string())
+        self.__stand()
         self.stage = Stage(
             self.library,
             lambda: self.__overlay.translate_coordinates(box, 0, 0)[1],
@@ -315,6 +357,9 @@ class WallWindow(Handy.ApplicationWindow):
         self.__over.add_overlay(self.finds)
         self.__over.connect("get-child-position", self.__on_place)
         self.add(self.__over)
+        # What the window's smallest size leaves inside its own edge. A
+        # wider shadow around it, as KDE's, takes nothing from that
+        self.__over.set_size_request(708, 365)
         self.__over.show_all()
         # The stage hides the bars; any movement of the mouse brings them back
         self.__moves = Gtk.EventControllerMotion.new(self)
@@ -604,6 +649,8 @@ class WallWindow(Handy.ApplicationWindow):
             button.set_on(kind == "page" and place == name)
         self.__gear.set_on(kind == "settings")
         self.__back.set_visible(kind != "page")
+        if kind != "page":
+            self.__say_nothing(False)
         # It lies on nothing: these pages begin below it. The preferences
         # have room of their own there
         for part in (self.__wall, self.songs, self.missing):
@@ -623,17 +670,21 @@ class WallWindow(Handy.ApplicationWindow):
             Show one of the places
             @param name as str
         """
+        self.__title = dict((p[0], p[2]) for p in PLACES)[name]
         if name == "songs":
             self.__rows = self.library.songs()
-            self.__title = "Songs"
             self.songs.show_rows(self.__rows)
             self.songs.set_playing(App().player.current_track.id or 0)
-            self.__stack.set_visible_child_name("songs")
-            return
-        self.__title = dict((p[0], p[2]) for p in PLACES)[name]
+            if self.__rows:
+                self.__say_nothing(False)
+                self.__stack.set_visible_child_name("songs")
+                return
+            # A list of no songs is a blank page: the empty wall says why
         order = self.order_of(name)
         signs = []
-        if name == "playlists":
+        if name == "songs":
+            tiles = []
+        elif name == "playlists":
             tiles = [t for t in (self.__make_playlist(i, n) for (i, n) in
                                  App().playlists.get()) if t is not None]
         else:
@@ -650,15 +701,40 @@ class WallWindow(Handy.ApplicationWindow):
             "wall-letters").get_string()
         self.canvas.square = App().settings.get_value(
             "wall-letters-square").get_boolean()
+        # No music at all: that is said in the middle, with a button
+        reading = App().scanner.is_locked()
         self.canvas.show_tiles(tiles, [], EMPTY.get(
-            name, "Reading your music\u2026 The first covers will hang here "
-                  "in a moment." if App().scanner.is_locked() else
-                  "No music yet. Choose your music folder in the "
-                  "preferences, the last icon at the top right."),
+            name, READING % ("songs will stand" if name == "songs" else
+                             "covers will hang") if reading else ""),
             name == "favourites", self.is_shelved)
+        self.__say_nothing(not tiles and not reading and name not in EMPTY)
         self.corner.show_order(order, wall_order.ORDERS.get(name, ()),
                                self.is_shelved)
         self.__stack.set_visible_child_name("wall")
+
+    def __say_nothing(self, yes):
+        """
+            Say in the middle of an empty wall that there is no music yet,
+            and offer the way to the folder
+            @param yes as bool
+        """
+        if not yes and self.__choose.has_focus():
+            # The keyboard doesn't stay on what is gone
+            if self.__stack.get_visible_child_name() == "wall":
+                self.canvas.grab_focus()
+            else:
+                self.set_focus(None)
+        self.__nothing.set_visible(yes)
+
+    def __on_choose(self, button):
+        """
+            To where the music folder is chosen
+            @param button as Gtk.Button
+        """
+        self.show_settings("music")
+        if self.__by_keys:
+            # The keyboard goes along, to the part that opened
+            self.settings.chapters["music"].grab_focus()
 
     def __show_letters(self, name):
         """
@@ -797,6 +873,31 @@ class WallWindow(Handy.ApplicationWindow):
         self.missing.show_one(*name)
         self.__stack.set_visible_child_name("missing")
 
+    def __on_accent(self, *ignore):
+        """
+            The desktop's colour is another, or somebody chose it, or grey
+        """
+        self.__colours.load_from_data(colours().encode("utf-8"))
+        # Some things are marked in another way on a colour than on white
+        if accent.is_chosen:
+            self.get_style_context().add_class("tinted")
+        else:
+            self.get_style_context().remove_class("tinted")
+
+    def __on_ground_color(self, color):
+        """
+            Another cover plays: one of the grounds is its colour
+            @param color as str
+        """
+        self.settings.show_color(color)
+        self.__stand()
+
+    def __stand(self):
+        """
+            What is chosen has to be seen on the ground that lies there now
+        """
+        accent.stand_on(lightest(self.ground.name, self.ground.color))
+
     def __on_setting(self, page, what):
         """
             A preference was changed that the window has to know
@@ -812,6 +913,7 @@ class WallWindow(Handy.ApplicationWindow):
         elif what == "ground":
             self.ground.choose(App().settings.get_value("wall-ground")
                                .get_string())
+            self.__stand()
         elif what == "internet":
             # Switched off, nothing that is under way goes on
             self.gallery.stop()
@@ -1505,7 +1607,8 @@ class WallWindow(Handy.ApplicationWindow):
             rows = self.library.rows_for_ids([track.id] if track.id >= 0
                                              else [])
             if rows:
-                self.strip.say(rows[0].name, rows[0].artists, rows[0].key)
+                self.strip.say(rows[0].name, rows[0].artists, rows[0].key,
+                               rows[0].record)
         self.__said = track.uri if track.id is not None else None
 
     def __on_status_changed(self, player):
@@ -1543,8 +1646,9 @@ class WallWindow(Handy.ApplicationWindow):
             @param track_ids as [int]
         """
         self.__give_queue_back()
-        # Also after one that only took songs away
-        GLib.idle_add(self.reload)
+        # Also after one that only took songs away. Not behind the drawing:
+        # a large window draws for seconds, and "Reading your music" stays
+        GLib.idle_add(self.reload, priority=GLib.PRIORITY_DEFAULT)
 
     def __on_library_updated(self, *ignore):
         """
@@ -1578,6 +1682,16 @@ class WallWindow(Handy.ApplicationWindow):
             return True
         if key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_F6):
             self.__go_by_keys(True)
+        if key == Gdk.KEY_Tab and not control and not alt and\
+                self.__nothing.get_mapped():
+            if self.get_focus() in (None, self.canvas):
+                # On an empty wall the first Tab goes to its one button
+                self.__choose.grab_focus()
+                return True
+            if self.__choose.has_focus():
+                # And the next one on to the title bar, as from the wall:
+                # the bare wall between them would only send it back
+                self.canvas.grab_focus()
         if self.__entry.has_focus():
             return False
         focus = self.get_focus()
@@ -1746,6 +1860,9 @@ class WallWindow(Handy.ApplicationWindow):
         if App().settings.get_value("auto-update") or\
                 App().tracks.is_empty():
             App().scanner.update(ScanType.FULL)
+            if not self.canvas.tiles:
+                # The empty wall was hung before the reading began
+                self.reload()
 
     def __say_place(self):
         """

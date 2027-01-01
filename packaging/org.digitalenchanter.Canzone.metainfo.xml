@@ -60,6 +60,19 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.4.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Where a cover is missing stands your desktop's accent colour instead of grey, and it goes along when that changes</li>
+          <li>The window has an edge that is seen on a dark desktop too. On KDE it casts the shadow you chose in Klassy or Breeze</li>
+          <li>Who starts without any music finds a button that leads to the music folder</li>
+          <li>Half of a small screen is enough with the line at the right too</li>
+          <li>"Start where I left off" finds the place in the song again</li>
+          <li>A folder with Polish letters, brackets or an ampersand in its name can be left off the wall</li>
+          <li>The package brings along what reads WMA files</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.3.0" date="2026-12-30">
       <description>
         <ul>

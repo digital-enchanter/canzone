@@ -22,6 +22,7 @@ from lollypop.define import App
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
 from lollypop.wall_moments import flicked_to, held_at, moment_at
+from lollypop.wall_accent import accent
 from lollypop.wall_theme import (
     LINE, TEXT, TEXT2, ease, icon, ms, now, rgb, rounded, tone, wheel, wide,
     write)
@@ -148,6 +149,7 @@ class Line(Gtk.DrawingArea):
         self.connect("button-release-event", self.__on_release)
         self.connect("scroll-event", self.__on_scroll)
         self.__covers.connect("loaded", self.__on_loaded)
+        accent.connect("changed", lambda x: self.queue_draw())
         player = App().player
         player.connect("current-changed", self.__on_current_changed)
         player.connect("seeked", self.__on_seeked)
@@ -707,7 +709,10 @@ class Line(Gtk.DrawingArea):
         i = 0 if piece is under else -1 if piece.x < under.x else max(1, i)
         row = piece.row
         cover = self.__covers.get(row.key) if row is not None else None
-        color = cover.color if cover is not None else "#4a5568"
+        # Without a cover: grey, or what the record has on the wall
+        color = cover.color if cover is not None else accent.left_by(
+            row.record, "#4a5568") if row is not None and\
+            self.__covers.is_missing(row.key) else "#4a5568"
         long = w - (3 if number < 0 or number + 1 < len(self.__pieces) and
                     self.__pieces[number + 1].first else 1)
         lit = 0.05 if row is not None and self.__lit and\
