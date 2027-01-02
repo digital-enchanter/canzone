@@ -601,7 +601,11 @@ class Row(Gtk.Box):
         self.pack_start(words, True, True, 0)
         if control is not None:
             control.set_valign(Gtk.Align.CENTER)
-            control.get_accessible().set_name(called or title)
+            if called or title:
+                # Without either the control says itself what it is, as a
+                # button does with the words on it. An empty name would
+                # count as its name, and a screen reader had nothing to read
+                control.get_accessible().set_name(called or title)
             self.pack_end(control, False, False, 0)
 
     def tell(self, *parts):

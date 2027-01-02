@@ -142,7 +142,10 @@ class BinPlayer:
         if self.current_track.id is None:
             return
         (position, was_playing) = (self.position, self.is_playing)
-        self.load(self.current_track)
+        # The same song in the same pipe, never flowing over into another:
+        # that one would come up beside this one, which nothing turns down
+        # any more, and the song would sound twice at once
+        BinPlayer.load(self, self.current_track)
         self.seek_loaded(position)
         # It goes on, or goes on waiting
         if not was_playing:
@@ -156,8 +159,10 @@ class BinPlayer:
         if self._current_track.id is None:
             return
         # Seems gstreamer doesn't like seeking to end, sometimes
-        # doesn't go to next track
-        if position >= self._current_track.duration:
+        # doesn't go to next track. A song whose length nobody knows has
+        # no end to be beyond: every place in it would be
+        duration = self._current_track.duration
+        if duration > 0 and position >= duration:
             self.next()
         else:
             self._playbin.seek_simple(Gst.Format.TIME,

@@ -30,7 +30,7 @@ from lollypop.wall_accent import accent  # noqa: E402
 # bus by (dev/install-menu.sh reads both). The library's folder: define.py
 NAME = "Canzone"
 IDENTITY = "org.digitalenchanter.Canzone"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 HOME = "https://digitalenchanter.org/apps/canzone/"
 # How it introduces itself to the encyclopaedias it asks
 AGENT = "%s/%s ( %s )" % (NAME, VERSION, HOME)

@@ -81,9 +81,35 @@ class ApplicationCmdline:
         """
         return self.__debug
 
+    def open_uris(self, uris):
+        """
+            Play what somebody opened. Files that are none of the
+            library's play by themselves, in a small window of their own;
+            everything else on the line, as the library's songs do
+            @param uris as [str]
+        """
+        from lollypop.wall_single import is_strange, ours, single
+        # A link to one of the library's songs is that song
+        uris = [ours(uri) for uri in uris]
+        if is_strange(uris):
+            single.open(uris)
+        elif self.show_window(False):
+            self.scanner.update(ScanType.EXTERNAL, uris)
+
 #######################
 # PRIVATE             #
 #######################
+    def __wants_window(self, options):
+        """
+            True if the command line says one of the words that act on the
+            window or on the music
+            @param options as GLib.VariantDict
+            @return bool
+        """
+        return any(options.contains(word) for word in (
+            "set-rating", "play-pause", "stop", "play-ids", "next", "prev",
+            "emulate-phone"))
+
     def __parse_uris(self, playlist_uris, audio_uris):
         """
             Parse playlist uris
@@ -135,6 +161,11 @@ class ApplicationCmdline:
                 current_directory = GLib.get_current_dir()
             if options.contains("debug"):
                 self.__debug = True
+            # Files may be shown by themselves; everything else wants the
+            # window, which a start with a file hasn't made yet
+            if (len(args) < 2 or self.__wants_window(options)) and\
+                    not self.show_window(False):
+                return 0
             if options.contains("set-rating"):
                 value = options.lookup_value("set-rating").get_string()
                 try:
@@ -210,9 +241,11 @@ class ApplicationCmdline:
                     else:
                         audio_uris.append(uri)
                 if playlist_uris:
+                    # A list goes on the line, with whatever came with it
+                    self.show_window(False)
                     self.__parse_uris(playlist_uris, audio_uris)
                 else:
-                    self.__on_parse_finished(None, None, [], audio_uris)
+                    self.open_uris(audio_uris)
             elif self.window is not None:
                 self.window.present()
                 emit_signal(self.player, "status-changed")

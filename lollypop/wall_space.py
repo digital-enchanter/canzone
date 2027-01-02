@@ -42,9 +42,11 @@ from lollypop.wall_theme import (
 
 FLY_MS = 1050         # from one shape to another
 SWAP_MS = 1400        # from one big picture to the next
+OVER_MS = 800         # the same picture, laid for another window
 ROWS_MS = 600         # more or fewer rows sideways
 KEPT = 2200           # small pictures kept for the next page
 STONE = 15            # px of a stone when the whole picture is seen
+STILL = 200           # ms a size has to stand before a picture is laid for it
 CLICK = 6             # px a press may move and still be a click
 FOCAL = 1 / tan(radians(50) / 2)
 GROWS = GROWN / REST - 1
@@ -389,9 +391,22 @@ class Space(Gtk.Overlay):
         # The big picture
         self.__picture = {}
         self.__grid = (0, 0, 0)
-        self.__picture_of = None
+        # What was asked for last, and what the picture that lies there
+        # shows: the page, the cover, the stones across and down
+        self.__picture_of = self.__picture_is = None
         self.__composing = 0
+        # One is laid at a time, and none while the window's size keeps
+        # changing: what waits for its turn, and for the size to rest
+        self.__laying = False
+        self.__order = None
+        self.__still_id = None
         self.__swap = 0
+        self.__swap_ms = SWAP_MS
+        # The stones of a picture alone, while they still lie over those of
+        # the one before
+        self.__alone = None
+        # It was laid before every cover's colours were known
+        self.__gaps = False
         self.__zoom = self.__zoom_to = 1
         self.__anchor = None
         self.__pan = [0, 0]
@@ -412,6 +427,7 @@ class Space(Gtk.Overlay):
         self.__words.set_has_window(False)
         self.__words.connect("draw", self.__on_draw_words)
         self.connect("size-allocate", self.__on_size)
+        self.connect("map", self.__on_map)
         canvas.connect("hung", lambda x: self.__on_hung())
         covers.connect("loaded", self.__on_cover)
         accent.connect("changed", self.__on_accent)
@@ -646,7 +662,10 @@ class Space(Gtk.Overlay):
         if not self.__active:
             return
         if PICTURE in (self.__to, self.__waits):
-            self.__compose()
+            # A window that is closed while the music goes on shows no
+            # picture: it is laid when it comes back
+            if self.get_toplevel().get_mapped():
+                self.__compose()
         elif found is not None and now() - self.__touched > 4000:
             # Nobody is looking around: turn to what plays now
             if self.__to == SPHERE:
@@ -763,7 +782,8 @@ class Space(Gtk.Overlay):
                 "playing": self.__playing, "loaded": sum(
                     1 for v in self.__shown if v >= 1),
                 "fine": len(self.__slots), "stones": len(self.__stones or ()),
-                "picture": len(self.__picture), "hover": self.__hover}
+                "picture": len(self.__picture), "hover": self.__hover,
+                "grid": self.__grid}
 
 #######################
 # PRIVATE: THE PAGE   #
@@ -901,12 +921,13 @@ class Space(Gtk.Overlay):
                     if at >= self.__real]
         stones.hang(numbers, unseen)
 
-    def __make_stones(self, sphere, before, after):
+    def __make_stones(self, sphere, before, after, under=()):
         """
             The stones for the covers chosen
             @param sphere as Sphere
             @param before as dict => see Stones
             @param after as dict
+            @param under as list
             @return Stones
         """
         return Stones(len(self.__tiles), sphere, before, after, self.__hangs,
@@ -914,7 +935,7 @@ class Space(Gtk.Overlay):
                        if at >= self.__real],
                       {i for (i, t) in enumerate(self.__tiles)
                        if t.kind == "mark" and not self.__canvas.square},
-                      THIN)
+                      THIN, under)
 
     def __hang(self, was=[]):
         """
@@ -948,7 +969,9 @@ class Space(Gtk.Overlay):
         self.__fine = [0.0] * count
         self.__tiny = {}
         self.__picture = {}
-        self.__picture_of = None
+        self.__picture_of = self.__picture_is = None
+        self.__alone = None
+        self.__gaps = False
         self.__coming.clear()
         self.__sharpening.clear()
         self.__slots.clear()
@@ -1028,7 +1051,7 @@ class Space(Gtk.Overlay):
             loose[at + 2] = fine
             loose[at + 5] = plays
             loose[at + 6] = ease(self.__shown[i])
-        self.__soil(self.__stones.of[i][0], self.__stones.of[i][-1])
+        self.__soil(min(self.__stones.of[i]), max(self.__stones.of[i]))
 
     def __soil(self, first, last):
         """
@@ -1100,6 +1123,14 @@ class Space(Gtk.Overlay):
                         self.__smalls.popitem(last=False)
                 self.__scene.put_small(i, levels)
                 self.__tiny[i] = tiny
+                if self.__gaps and len(self.__tiny) >= len(self.__tiles):
+                    # The big picture was laid before all covers were
+                    # known, with dark grey for the others, wherever they
+                    # fell: once more, now that the last one is here
+                    self.__gaps = False
+                    self.__picture_of = self.__picture_is = None
+                    if PICTURE in (self.__to, self.__waits):
+                        self.__compose()
                 # One that hangs there and only changed its colour stays
                 if self.__shown[i] < 1:
                     self.__coming[i] = time
@@ -1107,7 +1138,7 @@ class Space(Gtk.Overlay):
                     self.__anew.discard(i)
                     if not self.__anew and self.__picture:
                         # The big picture is laid with the colours of now
-                        self.__picture_of = None
+                        self.__picture_of = self.__picture_is = None
                         self.__compose()
                 small -= 1
 
@@ -1270,7 +1301,9 @@ class Space(Gtk.Overlay):
     def __compose(self):
         """
             Lay the cover that plays with all covers, beside the window's
-            own work
+            own work. That takes up to two seconds and, while it lasts, a
+            number for every stone and every cover: so only one is laid at a
+            time, and of those that were wanted meanwhile only the newest
         """
         (w, h) = (self.__wide, self.__high)
         # Letters are no stones of a picture
@@ -1281,20 +1314,49 @@ class Space(Gtk.Overlay):
         at = covers[0] if self.__playing is None else self.__playing
         keys = [self.__tiles[i].key for i in [at] + [
             i for i in covers if i > at][:30] + covers[:30]]
-        wanted = (self.__page, keys[0], w, h)
-        if wanted == self.__picture_of and self.__picture:
+        # A window a little larger has the same stones, only larger ones
+        wanted = (self.__page, keys[0], *self.__stones_for(w, h)[:2])
+        if wanted == self.__picture_of and (
+                self.__picture or self.__laying or self.__order):
             return
         self.__picture_of = wanted
         self.__composing += 1
-        Thread(target=self.__lay, daemon=True, args=(
-            self.__composing, self.__page, keys, covers, w, h, self.__sphere,
-            self.__picture, self.__grid, self.__to == PICTURE)).start()
+        if wanted == self.__picture_is and self.__picture:
+            # What lies there is wanted again, as when an edge is pulled
+            # out and back: what was begun meanwhile is given up
+            self.__order = None
+            return
+        self.__order = (self.__composing, wanted, keys, covers, w, h)
+        self.__lay_next()
 
-    def __lay(self, number, page, keys, own, w, h, sphere, was, grid, shown):
+    def __stones_for(self, w, h):
+        """
+            The stones a window is laid out with
+            @param w as int
+            @param h as int
+            @return (int, int, float) => across, down, px of one
+        """
+        return cells_for(w, h, max(24, round(h / STONE)))
+
+    def __lay_next(self):
+        """
+            Begin with what waits, if nothing is being laid
+        """
+        if self.__laying or self.__order is None:
+            return
+        (order, self.__order) = (self.__order, None)
+        self.__laying = True
+        Thread(target=self.__lay, daemon=True, args=(
+            *order, self.__sphere, self.__picture, self.__grid,
+            self.__to == PICTURE)).start()
+
+    def __lay(self, number, wanted, keys, own, w, h, sphere, was, grid,
+              shown):
         """
             See __compose()
             @param number as int => only the newest counts
-            @param page as int
+            @param wanted as (int, str, int, int) => the page, the cover and
+                   the stones, across and down
             @param keys as [str] => what the picture shows: the first of them
                    that has a cover
             @param own as [int] => the covers it can be laid with
@@ -1305,75 +1367,152 @@ class Space(Gtk.Overlay):
             @param grid as (int, int, float) => and its stones
             @param shown as bool => and if it is being looked at
         """
+        def given_up():
+            return number != self.__composing or wanted[0] != self.__page
+        laid = None
         try:
             from PIL import Image
             from lollypop.wall_pictures import blurred, from_pixbuf
             # Every cover has to be known, but nobody waits for ever
             for i in range(60):
-                if number != self.__composing or page != self.__page:
-                    return
-                if len(self.__tiny) >= len(self.__tiles):
+                if given_up() or len(self.__tiny) >= len(self.__tiles):
                     break
                 sleep(0.05)
-            (across, down, cell) = cells_for(w, h, max(24, round(h / STONE)))
+            (across, down, cell) = self.__stones_for(w, h)
+            cover = None
             for key in keys:
+                if given_up():
+                    break
                 cover = self.__covers.load(key, 720)
                 if cover is not None:
                     break
-            if cover is None:
-                GLib.idle_add(self.__on_laid, number, None, None, None, None,
-                              False)
-                return
-            picture = from_pixbuf(cover)
-            side = round(down * 0.84)
-            ground = blurred(picture, across * 3, down * 3)
-            if ground.size != (across * 3, down * 3):
-                ground = ground.resize((across * 3, down * 3))
-            ground = ground.convert("RGB")
-            ground.paste(picture.convert("RGB").resize(
-                (side * 3, side * 3), Image.LANCZOS),
-                ((across - side) // 2 * 3, (down - side) // 2 * 3))
-            grey = bytes([32, 35, 41] * 9)
-            covers = b"".join(self.__tiny.get(i, grey) for i in own)
-            (chosen, colors) = compose(ground.tobytes(), covers, across, down)
-            laid = {(n % across, n // across): (own[cover], colors[n])
-                    for (n, cover) in enumerate(chosen)}
-            swaps = shown and bool(was) and grid == (across, down, cell)
-            stones = self.__make_stones(sphere, was if swaps else laid, laid)
-            GLib.idle_add(self.__on_laid, number, page, laid,
-                          (across, down, cell), stones, swaps,
-                          priority=GLib.PRIORITY_HIGH_IDLE)
+            if cover is not None:
+                picture = from_pixbuf(cover)
+                side = round(down * 0.84)
+                ground = blurred(picture, across * 3, down * 3)
+                if ground.size != (across * 3, down * 3):
+                    ground = ground.resize((across * 3, down * 3))
+                ground = ground.convert("RGB")
+                ground.paste(picture.convert("RGB").resize(
+                    (side * 3, side * 3), Image.LANCZOS),
+                    ((across - side) // 2 * 3, (down - side) // 2 * 3))
+                grey = bytes([32, 35, 41] * 9)
+                covers = b"".join(self.__tiny.get(i, grey) for i in own)
+                whole = all(i in self.__tiny for i in own)
+            # The heavy part comes now: not for a picture nobody wants
+            if cover is not None and not given_up():
+                (chosen, colors) = compose(ground.tobytes(), covers, across,
+                                           down)
+                after = {(n % across, n // across): (own[cover], colors[n])
+                         for (n, cover) in enumerate(chosen)}
+                stones = self.__make_stones(sphere, after, after)
+                if not shown or not was:
+                    laid = (after, (across, down, cell), stones, None, whole)
+                elif grid[:2] == (across, down):
+                    # Another song: the stones fly from the one to the other
+                    laid = (after, (across, down, cell), self.__make_stones(
+                        sphere, was, after), stones, whole)
+                else:
+                    # The same song in another window, as after its edge was
+                    # pulled. Other stones in other places: nothing could
+                    # fly without tearing the picture apart. So the old one
+                    # stays under the new one, as it lies there, stretched,
+                    # until that has grown over it
+                    more = max(w / grid[0], h / grid[1]) / cell
+                    under = [(i, (x + .5 - grid[0] / 2) * more +
+                              across / 2 - .5, (y + .5 - grid[1] / 2) * more +
+                              down / 2 - .5, color, more)
+                             for ((x, y), (i, color)) in was.items()]
+                    laid = (after, (across, down, cell), self.__make_stones(
+                        sphere, {}, after, under), stones, whole)
         except Exception as e:
             Logger.error("Space::__lay(): %s", e)
-            GLib.idle_add(self.__on_laid, number, None, None, None, None,
-                          False)
+        # Whatever came of it, the next one may begin
+        GLib.idle_add(self.__on_laid, number, wanted, laid,
+                      priority=GLib.PRIORITY_HIGH_IDLE)
 
-    def __on_laid(self, number, page, laid, grid, stones, swaps):
+    def __on_laid(self, number, wanted, laid):
         """
-            The picture is ready
+            The picture is ready, or it is none
             @param number as int
-            @param page as int
-            @param laid as dict/None
-            @param grid as (int, int, float)
-            @param stones as Stones
-            @param swaps as bool => from the picture before
+            @param wanted as (int, str, int, int) => see __lay()
+            @param laid as (dict, (int, int, float), Stones, Stones/None,
+                   bool)/None => the picture, its stones across, down and
+                   their px, the stones, if they come out of the picture
+                   before: the stones once they have come, and whether
+                   every cover's colours were known
         """
-        if number != self.__composing or laid is None or\
-                page != self.__page:
-            if laid is None and self.__waits == PICTURE:
+        self.__laying = False
+        if number != self.__composing or wanted[0] != self.__page:
+            # Another one is wanted by now
+            self.__lay_next()
+            return False
+        if laid is None:
+            if self.__waits == PICTURE:
                 self.__waits = None
                 self.emit("changed")
-            return
-        time = now()
-        (self.__picture, self.__grid) = (laid, grid)
-        self.__swap = time if swaps and Gtk.Settings.get_default()\
-            .get_property("gtk-enable-animations") else 0
+            return False
+        (picture, grid, stones, alone, whole) = laid
+        self.__gaps = not whole
+        slowly = alone is not None and Gtk.Settings.get_default()\
+            .get_property("gtk-enable-animations")
+        another = self.__grid[:2] != grid[:2]
+        was = [count * self.__cell for count in self.__grid[:2]]
+        (self.__picture, self.__grid) = (picture, grid)
+        self.__picture_is = wanted
+        self.__swap = now() if slowly else 0
+        self.__swap_ms = OVER_MS if another else SWAP_MS
+        self.__alone = (wanted, alone) if slowly and another else None
         if self.__to != PICTURE:
             (self.__zoom, self.__zoom_to) = (1, 1)
-        self.__lay_stones(stones)
+        self.__lay_stones(stones if slowly else alone or stones)
+        # The window may be another one by now
+        self.__stretch(False)
+        # The middle of the picture stays where it is, also for somebody
+        # who looks at a part of it from near
+        for (i, before) in enumerate(was):
+            if before:
+                self.__pan[i] += (self.__grid[i] * self.__cell - before) / 2
         self.__hold_pan()
         self.__feel()
         self.__start()
+        return False
+
+    def __stretch(self, looked=True):
+        """
+            The picture fills the window, whatever window it was laid for:
+            while an edge is pulled its stones are larger or smaller, and
+            once the window rests it is laid anew
+            @param looked as bool => it was seen before, as it was
+        """
+        (across, down, cell) = self.__grid
+        if across and down:
+            (x, y) = (self.__wide / 2, self.__high / 2)
+            more = max(x / across, y / down) * 2 / cell
+            self.__grid = (across, down, cell * more)
+            if looked:
+                # Whoever looks at a part of it from near goes on looking
+                # at that part
+                self.__pan = [(self.__pan[0] + x) * more - x,
+                              (self.__pan[1] + y) * more - y]
+                self.__hold_pan()
+
+    def __on_still(self):
+        """
+            The window's size has stood still for a moment
+        """
+        self.__still_id = None
+        if self.__active and PICTURE in (self.__to, self.__waits):
+            self.__compose()
+        return False
+
+    def __on_map(self, *ignore):
+        """
+            It is seen again: a song may have changed meanwhile
+        """
+        if self.__active and self.__stones is not None and\
+                PICTURE in (self.__to, self.__waits):
+            self.__compose()
 
     def __hold_pan(self):
         """
@@ -1576,8 +1715,13 @@ class Space(Gtk.Overlay):
                     return False
             busy = True
         if self.__swap:
-            if time - self.__swap >= SWAP_MS:
+            if time - self.__swap >= self.__swap_ms:
                 self.__swap = 0
+                if self.__alone is not None:
+                    # The new picture is whole: the old one under it goes
+                    (alone, self.__alone) = (self.__alone, None)
+                    if self.__picture_is == alone[0]:
+                        self.__lay_stones(alone[1])
             busy = True
         busy = self.__move(time, passed) or busy
         for (stone, move) in list(self.__grows.items()):
@@ -1789,7 +1933,7 @@ class Space(Gtk.Overlay):
             "uLean": (*self.__lean, 0, 0.45),
             "uPicture": (cell, self.__pan[0] * scale, self.__pan[1] * scale,
                          0.66 * (1 - alone)),
-            "uSwap": (min(1, (time - self.__swap) / SWAP_MS)
+            "uSwap": (min(1, (time - self.__swap) / self.__swap_ms)
                       if self.__swap else 1, alone, 0, 0),
         }, self.__look())
 
@@ -2106,8 +2250,14 @@ class Space(Gtk.Overlay):
         if self.__to in (SIDE, SPHERE):
             self.__take_size(self.__to)
         self.__side = self.__in_side(self.__side)
-        if self.__to == PICTURE:
-            self.__compose()
+        # The picture that is there is stretched for as long as sizes keep
+        # coming: laying one for each of them is what made a pulled window
+        # slow, and took hundreds of megabytes
+        self.__stretch()
+        if PICTURE in (self.__to, self.__waits):
+            if self.__still_id is not None:
+                GLib.source_remove(self.__still_id)
+            self.__still_id = GLib.timeout_add(STILL, self.__on_still)
         self.__start()
 
 
@@ -2171,10 +2321,15 @@ class Corner(Gtk.Revealer):
         self.__scale.connect("value-changed", self.__on_scale)
         self.__scale.connect("button-release-event", lambda *x:
                              GLib.idle_add(self.__on_scaled) and False)
+        def draw(image, *ignore):
+            # Anew on a screen of another fineness, like every other icon
+            image.set_from_surface(icon(image.get_name(), 18, TEXT2,
+                                        image.get_scale_factor()))
         for part in ("few", self.__scale, "many"):
             if isinstance(part, str):
-                part = Gtk.Image.new_from_surface(icon(
-                    part, 18, TEXT2, self.get_scale_factor()))
+                part = Gtk.Image(name=part)
+                part.connect("notify::scale-factor", draw)
+                draw(part)
                 part.set_no_show_all(True)
                 part.show()
                 self.__ends.append(part)
@@ -2530,8 +2685,9 @@ class Corner(Gtk.Revealer):
         pitch = round((LARGE - value * (LARGE - SMALL)) / 2) * 2
         if self.__space.is_shown:
             self.__space.set_pitch(pitch)
-            # As large as it could be made here
-            pitch = round(self.__space.pitch)
+            # As large as it could be made here, and no larger than a cover
+            # ever hangs: sideways two rows in a high window are more
+            pitch = round(max(110, min(420, self.__space.pitch)))
         else:
             self.__canvas.set_pitch(pitch)
         App().settings.set_value("cover-pitch", GLib.Variant("i", pitch))

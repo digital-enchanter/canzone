@@ -23,6 +23,7 @@ GstPbutils.pb_utils_init()
 
 from threading import current_thread
 from os import replace
+import sys
 from pickle import dump
 from traceback import print_exc
 from signal import signal, SIGINT, SIGTERM
@@ -52,6 +53,7 @@ from lollypop.helper_task import TaskHelper
 from lollypop.helper_art import ArtHelper
 from lollypop.collection_scanner import CollectionScanner
 from lollypop.wall_move import move_settings
+from lollypop.wall_single import single
 from lollypop.wall_theme import IDENTITY, NAME
 
 
@@ -97,6 +99,7 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         self.shown_sidebar_tooltip = False
         self.system_supports_color_schemes = False
         self.__window = None
+        self.__leaves = False
         settings = Gio.Settings.new("org.gnome.desktop.interface")
         self.animations = settings.get_value("enable-animations").get_boolean()
         GLib.set_application_name(NAME)
@@ -195,21 +198,57 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         Handy.init()
         if self.__window is None:
             self.init()
-            try:
-                from lollypop.wall_window import WallWindow
-                self.__window = WallWindow()
-                self.__window.setup()
-            except Exception as e:
-                Logger.error("Application::do_startup(): %s" % e)
-                print_exc()
-                self.__say_why(e)
-                return
-            # A kill or an empty battery asks nobody: the place in the song
-            # is written down every minute
-            GLib.timeout_add_seconds(60, self.__save_now_and_then)
-            self.__window.connect("delete-event", self.__hide_on_delete)
-            self.__window.show()
-            self.player.restore_state()
+            # Started with a file: if it is none of the library's, only
+            # that is shown (wall_single), and the window waits until
+            # somebody asks for it. Whoever reads the command line knows
+            if not [word for word in sys.argv[1:]
+                    if not word.startswith("-")]:
+                self.show_window(False)
+
+    def show_window(self, present=True):
+        """
+            Make the window, if there is none yet: with everything that
+            belongs to a start, the library read anew and the music where
+            it left off
+            @param present as bool => bring it to the front if it is there
+            @return bool => False: it can't be made, and the program ends
+        """
+        if self.__window is not None:
+            if present:
+                self.__window.present()
+            return True
+        try:
+            from lollypop.wall_window import WallWindow
+            self.__window = WallWindow()
+            self.__window.setup()
+        except Exception as e:
+            Logger.error("Application::show_window(): %s" % e)
+            print_exc()
+            self.__say_why(e)
+            return False
+        # A kill or an empty battery asks nobody: the place in the song
+        # is written down every minute
+        GLib.timeout_add_seconds(60, self.__save_now_and_then)
+        self.__window.connect("delete-event", self.__hide_on_delete)
+        self.__window.show()
+        self.player.restore_state()
+        # A file that plays by itself meanwhile isn't talked over
+        single.hold_music()
+        return True
+
+    def single_closed(self):
+        """
+            The file that played by itself is closed. If nothing else is
+            there, neither a window nor music, the program ends
+        """
+        if self.__leaves:
+            return
+        if self.__window is None:
+            GLib.idle_add(self.quit)
+        elif not self.__window.get_visible() and not (
+                self.settings.get_value("background-mode") and
+                self.player.is_playing):
+            GLib.idle_add(self.quit, True)
 
     def quit(self, vacuum=False, wait=100):
         """
@@ -217,8 +256,11 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             @param vacuum as bool
             @param wait as int
         """
-        self.__window.container.stop()
-        self.__window.hide()
+        self.__leaves = True
+        single.close()
+        if self.__window is not None:
+            self.__window.container.stop()
+            self.__window.hide()
         # Force stop after some tries
         if wait < 1000 and not self.ws_director.stop():
             GLib.timeout_add(wait, self.quit, vacuum, wait + 100)
@@ -226,7 +268,7 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         self.album_art.cancellable.cancel()
         self.artist_art.cancellable.cancel()
         # Then vacuum db
-        if vacuum:
+        if vacuum and self.__window is not None:
             self.__vacuum()
         Gio.Application.quit(self)
         if GLib.environ_getenv(GLib.get_environ(), "DEBUG_LEAK") is not None:
@@ -311,7 +353,10 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
         """
             What plays, where it is, and what comes after it
         """
-        if not self.settings.get_value("save-state"):
+        # Without the window the music was never taken up: what is
+        # remembered of it stays as it is
+        if not self.settings.get_value("save-state") or\
+                self.__window is None:
             return
         track = self.player.current_track
         is_kept = track.id is not None and\
@@ -372,9 +417,11 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             @param widget as Gtk.Widget
             @param event as Gdk.Event
         """
-        # Quit if background mode is on but player is off
-        if not self.settings.get_value("background-mode") or\
-                not self.player.is_playing:
+        # Quit if background mode is on but player is off. Not while a
+        # file plays by itself: then its closing decides
+        if not single.is_open and (
+                not self.settings.get_value("background-mode") or
+                not self.player.is_playing):
             GLib.idle_add(self.quit, True)
         return widget.hide_on_delete()
 
@@ -383,5 +430,5 @@ class Application(Gtk.Application, ApplicationActions, ApplicationCmdline):
             Call default handler
             @param application as Gio.Application
         """
-        self.__window.present()
+        self.show_window()
 

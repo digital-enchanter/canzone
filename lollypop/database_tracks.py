@@ -33,7 +33,8 @@ class TracksDatabase:
 
     def add(self, name, uri, duration, tracknumber, discnumber, discname,
             album_id, year, timestamp, popularity, rate, loved, ltime, mtime,
-            mb_track_id, lp_track_id, bpm, storage_type, track_id=None):
+            mb_track_id, lp_track_id, bpm, storage_type, track_id=None,
+            size=None):
         """
             Add a new track to database
             @param name as string
@@ -54,6 +55,7 @@ class TracksDatabase:
             @param lp_track_id as str
             @param bpm as double
             @param track_id as int/None => a song read again keeps its number
+            @param size as int/None => see get_sizes()
             @return inserted rowid as int
             @warning: commit needed
         """
@@ -62,13 +64,14 @@ class TracksDatabase:
                 "INSERT INTO tracks (id, name, uri, duration, tracknumber,\
                 discnumber, discname, album_id,\
                 year, timestamp, popularity, rate, loved,\
-                ltime, mtime, mb_track_id, lp_track_id, bpm, storage_type)\
+                ltime, mtime, mb_track_id, lp_track_id, bpm, storage_type,\
+                size)\
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,\
-                ?)",
+                ?, ?)",
                 (track_id, name, uri, duration, tracknumber, discnumber,
                  discname, album_id, year, timestamp, popularity,
                  rate, loved, ltime, mtime, mb_track_id, lp_track_id,
-                 bpm, storage_type))
+                 bpm, storage_type, size))
             return result.lastrowid
 
     def add_artist(self, track_id, artist_id):
@@ -484,6 +487,28 @@ class TracksDatabase:
             for row in result:
                 mtimes.update((row,))
             return mtimes
+
+    def get_sizes(self):
+        """
+            How large the file of each song was when it was read
+            @return {str: (int, int/None)} => uri: the song's number, and
+                    bytes; None if it was read before sizes were noted, -1
+                    if the file was still being written
+        """
+        with SqlCursor(self.__db) as sql:
+            return {uri: (track_id, size) for (uri, track_id, size) in
+                    sql.execute("SELECT uri, rowid, size FROM tracks\
+                                 WHERE storage_type & ?",
+                                (StorageType.COLLECTION,))}
+
+    def set_sizes(self, sizes):
+        """
+            Note the sizes of files that weren't read for it
+            @param sizes as [(int, int)] => bytes, the song's number
+            @warning: commit needed
+        """
+        with SqlCursor(self.__db, True) as sql:
+            sql.executemany("UPDATE tracks SET size=? WHERE rowid=?", sizes)
 
     def remove_album(self, album_id, commit=True):
         """

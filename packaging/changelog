@@ -1,3 +1,34 @@
+canzone (1.4.1) unstable; urgency=medium
+
+  * If you use the equalizer, please update. In 1.3 and 1.4 it could make
+    music far too loud. It happened when the first thing you played was a
+    recording of low quality, a phone call or a voice memo, while the treble
+    was turned up: that recording, and all the music after it, came out much
+    too loud and distorted. Now it is right for every recording.
+  * A sound that isn't in your library, a download or a voice recording, opens
+    in a small window of its own: its cover, or the shape of its sound, one
+    line and one button. Choose Canzone for it in your file manager. Your music
+    pauses meanwhile, and goes on when you close it. Nothing of it is kept in
+    your library.
+  * The white mark no longer runs through the name of the song that plays.
+  * If you let Canzone write covers and names into your music files, it works
+    on a copy now, and only a copy that is whole takes the file's place.
+    Before, a file could be damaged if Canzone was closed at that moment. The
+    other pictures in a file stay in it, too.
+  * Music on a drive that is linked or mounted inside your music folder keeps
+    its stars, plays and lists while the drive isn't there. Before, its songs
+    were taken out of the library.
+  * A song that was read while it was still being copied is read again when it
+    is whole. Before, it could keep a wrong length.
+  * Thousands of files without any tags are read in far less time.
+  * With "Songs flow into each other" switched on, the equalizer's switch no
+    longer plays the song twice at once.
+  * While you pull at the window's edge, a coloured background and the one big
+    picture take far less memory.
+  * Whoever comes from Lollypop gets the library also if Lollypop had crashed.
+
+ -- Digital Enchanter <contact@digitalenchanter.org>  @DAY@
+
 canzone (1.4.0) unstable; urgency=medium
 
   * Where a cover is missing stands the colour your desktop marks things with,

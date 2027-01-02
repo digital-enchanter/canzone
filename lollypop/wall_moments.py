@@ -52,6 +52,26 @@ def held_at(x, line, near):
     return max(line[0].x, min(x, max(line[0].x, last)))
 
 
+def beside_mark(first, last, words, mark, near):
+    """
+        Where the words on the song that plays stand while the white mark
+        runs through it. Where there is room enough they step aside: behind
+        the mark, and once it has gone by, in their place before it. In a
+        song too short for that they stay, whole, and the mark leaves them out
+        @param first as float => where they stand if nothing comes near
+        @param last as float => where their room ends
+        @param words as float => how long they are
+        @param mark as float
+        @param near as float => so much room the mark gets on both sides
+        @return (float, bool) => where they stand; whether it leaves them out
+    """
+    if mark + near <= first or mark - near >= min(first + words, last):
+        return (first, False)
+    if last - first >= 2 * (words + near):
+        return (mark + near, False)
+    return (first, True)
+
+
 def flicked_to(start, to, line, near):
     """
         Where a flick ends that would run from one place to another: if it

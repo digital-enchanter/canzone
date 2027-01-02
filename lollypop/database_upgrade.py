@@ -202,6 +202,10 @@ class DatabaseAlbumsUpgrade(DatabaseUpgrade):
             46: self.__upgrade_46,
             47: self.__upgrade_47,
             48: self.__upgrade_48,
+            # How large a song's file was when it was read: one that has
+            # another size now is read again, whatever its date. Nothing is
+            # read for it: the next look notes the sizes as it passes
+            49: "ALTER TABLE tracks ADD size INT",
         }
 
 #######################

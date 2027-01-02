@@ -765,8 +765,16 @@ class SettingsPage(Gtk.ScrolledWindow):
             else:
                 self.__together.stop()
             update()
+
+        def plugged(settings, *ignore):
+            # The other way round: whoever switches the phone's way on by
+            # hand has chosen, and the music folder's way goes off
+            if settings.get_value("phone-sync") and\
+                    settings.get_value("together"):
+                settings.set_value("together", GLib.Variant("b", False))
         self.__together.connect("changed", update)
         App().settings.connect("changed::together", switched)
+        App().settings.connect("changed::phone-sync", plugged)
         update()
         rows = self.__way(part, "cable")
         self.__sync = self.__button("Look at the phone", self.__on_sync)
@@ -847,9 +855,14 @@ class SettingsPage(Gtk.ScrolledWindow):
             image = Gtk.Image()
             image.get_style_context().add_class("picture")
             image.set_size_request(112, 92)
-            scale = max(1, self.get_scale_factor())
-            image.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(
-                pixbuf(alone, 64 * scale), scale, None))
+
+            def draw(image, *ignore, alone=alone):
+                # Anew on a screen of another fineness
+                scale = max(1, image.get_scale_factor())
+                image.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(
+                    pixbuf(alone, 64 * scale), scale, None))
+            image.connect("notify::scale-factor", draw)
+            draw(image)
             inside.add(image)
             inside.add(Gtk.Label(label=says))
             button.add(inside)
@@ -1034,9 +1047,16 @@ class SettingsPage(Gtk.ScrolledWindow):
         def line(sign, text, about, tip, done):
             row = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 14)
             row.set_size_request(-1, 46)
-            row.pack_start(Gtk.Image.new_from_surface(icon(
-                sign, 22, TEXT2, self.get_scale_factor(),
-                self.get_window())), False, False, 0)
+            image = Gtk.Image()
+
+            def draw(image, *ignore):
+                # Anew on a screen of another fineness
+                image.set_from_surface(icon(sign, 22, TEXT2,
+                                            image.get_scale_factor(),
+                                            image.get_window()))
+            image.connect("notify::scale-factor", draw)
+            draw(image)
+            row.pack_start(image, False, False, 0)
             name = Gtk.Label(label=text, xalign=0,
                              ellipsize=Pango.EllipsizeMode.MIDDLE)
             name.get_style_context().add_class("setting")
@@ -1081,9 +1101,20 @@ class SettingsPage(Gtk.ScrolledWindow):
                     if uri.startswith(root.rstrip("/") + "/") and inside\
                             not in left:
                         keep("left-out-folders", left + [inside])
+                # Nothing changes for a folder that lies elsewhere, or is a
+                # music folder itself: say why, or it looks like a fault
+                if not any(uri.startswith(root.rstrip("/") + "/")
+                           for root in uris):
+                    said.show()
         buttons.add(self.__button("Add a folder", add_folder))
         buttons.add(self.__button("Leave one off the wall", leave_out))
         self.__folders.add(buttons)
+        said = Gtk.Label(label="Only folders inside your music folders can "
+                         "be left off.", xalign=0, wrap=True)
+        said.get_style_context().add_class("about")
+        said.set_margin_top(6)
+        said.set_no_show_all(True)
+        self.__folders.add(said)
         self.__folders.show_all()
 
     def __ask_folder(self, title, start):

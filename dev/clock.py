@@ -16,6 +16,14 @@ def _silence():
             sink.set_property("sync", True)
             playbin.set_property("audio-sink", sink)
     BinPlayer.__init__ = silent
+    # And the file that plays by itself
+    from lollypop import wall_single
+
+    def nothing():
+        sink = Gst.ElementFactory.make("fakesink")
+        sink.set_property("sync", True)
+        return sink
+    wall_single.speaker = nothing
 
 
 import os as _os

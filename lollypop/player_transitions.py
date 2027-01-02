@@ -71,6 +71,22 @@ class TransitionsPlayer:
         self.set_crossfading((transitions and not party_only) or
                              (transitions and party_only and self.is_party))
 
+    def soften(self, loudness):
+        """
+            Turn the song that plays down, or up again, for somebody who
+            pauses the music softly (wall_single). While one song flows
+            into the next, the one that goes only ever becomes quieter by
+            it: turned up, its end would be heard once more, over whatever
+            plays instead
+            @param loudness as float => 0 to 1
+        """
+        for plugins in (self._plugins1, self._plugins2):
+            if plugins is self._plugins:
+                plugins.volume.props.volume = loudness
+            elif self.__crossfade_down:
+                plugins.volume.props.volume = min(
+                    plugins.volume.props.volume, loudness)
+
     @property
     def crossfading(self):
         """

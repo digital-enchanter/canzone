@@ -131,6 +131,50 @@ class Shapes(unittest.TestCase):
         big = Stones(1040, Sphere(1040), after, after)
         self.assertEqual(sorted(x[0] for x in big.of), sorted(set(x[0] for x in big.of)))
 
+    def test_stones_under_the_others(self):
+        # The picture of before lies under the one that comes, while a window's edge was pulled: its stones in places and of a size of their own
+        s = Sphere(57)
+        after = {(x, y): ((x * 7 + y) % 57, (.5, .5, .5)) for x in range(40) for y in range(20)}
+        under = [((x * 5 + y) % 57, x * 1.25 - 1.5, y * 1.25 - .5, (.2, .3, .4), 1.25) for x in range(32) for y in range(16)]
+        (plain, both) = (Stones(57, s, after, after), Stones(57, s, {}, after, under=under))
+        self.assertEqual(len(both), len(plain) + len(under))
+        for (n, (cover, x, y, color, size)) in list(enumerate(under))[::37]:
+            # First in the row: what is drawn later lies above
+            one = both.one(n)
+            self.assertEqual(one[FIXED], cover)
+            self.assertEqual(tuple(one[4:8]), (x, y, x, y))
+            # As large as it was, and gone when the new picture is whole
+            self.assertEqual((one[11], one[15]), (1.25, 0))
+            # Left of the window's edge it is no letter: the delay tells them apart, and it keeps them still while the others grow
+            self.assertGreater(one[FIXED + 7], 2)
+            self.assertLess(max(one[0], one[1]), 0)
+        self.assertLess(min(x for (cover, x, y, color, size) in under), 0)
+        for (i, (mine, theirs)) in enumerate(zip(both.of, plain.of)):
+            # Each cover's own stones first, then those under them
+            self.assertEqual([n - len(under) for n in mine[:len(theirs)]], theirs)
+            self.assertEqual(len(mine) - len(theirs), sum(1 for u in under if u[0] == i))
+        self.assertEqual({cell: n - len(under) for (cell, n) in both.in_cell.items()}, plain.in_cell)
+        # The new ones grow out of nothing, each where it belongs
+        for (cell, n) in list(both.in_cell.items())[::53]:
+            one = both.one(n)
+            self.assertEqual((tuple(one[4:8]), one[11], one[15]), ((*cell, *cell), 0, 1))
+
+    def test_the_picture_needs_one_table(self):
+        # Stones times covers, in numbers of four bytes: one such table, not three. With 2,048 covers on a large screen each of them is hundreds of megabytes
+        import random
+        import tracemalloc
+        r = random.Random(2)
+        (across, down, count) = (86, 53, 2048)
+        covers = bytes(r.randrange(256) for i in range(count * 27))
+        target = bytes(r.randrange(256) for i in range(across * down * 27))
+        tracemalloc.start()
+        compose(target, covers, across, down)
+        most = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        table = across * down * count * 4
+        print("%d stones and %d covers: %.0f MB at its highest, one table is %.0f MB" % (across * down, count, most / 1e6, table / 1e6))
+        self.assertLess(most, table * 1.4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=0)

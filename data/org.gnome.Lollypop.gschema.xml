@@ -354,6 +354,7 @@
             <summary>Shuffle tracks</summary>
             <description></description>
         </key>
+        <!-- A default below is what a NEWCOMER sees. Before one is changed, or a key comes that shows another window: lollypop/settings.py, KNOWN, says what everybody else keeps -->
         <key type="i" name="cover-pitch">
             <default>192</default>
             <summary>How large the covers hang on the wall</summary>

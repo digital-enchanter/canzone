@@ -116,6 +116,12 @@ def read(text):
     for part in list(PARTS) + ["lists", "hints", "plays"]:
         if not isinstance(view.get(part, {}), dict):
             return None
+    # Whose it is. A file that says that in no way we know would stop
+    # every look into the folder
+    sets = view.get("sets", [])
+    if not isinstance(sets, list) or\
+            not all(isinstance(one, str) for one in sets):
+        return None
     for part in PARTS:
         view[part] = {k: e for (k, e) in view.get(part, {}).items()
                       if is_entry(e) and (part != "moved" or

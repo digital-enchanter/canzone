@@ -13,6 +13,7 @@
 from gi.repository import Gio, GLib, GObject
 
 from colorsys import hls_to_rgb, rgb_to_hls
+from functools import lru_cache
 from zlib import crc32
 
 """
@@ -37,6 +38,8 @@ NAME = "#eef0f3"       # what is written on a tile: the name
 MAKER = "#d3dbe2"      # and who made it
 READS = 4.5            # to 1: writing, and an icon on a button
 SEEN = 3               # to 1: a button on the ground that lies there
+PLAYED = 0.44          # how light the played part of the line is, at most
+ON_LINE = "#f1f3f5"    # the smaller of the two writings on it
 
 
 def rgb(color):
@@ -79,6 +82,27 @@ def contrast(one, other):
     """
     (a, b) = sorted((brightness(one), brightness(other)))
     return (b + 0.05) / (a + 0.05)
+
+
+@lru_cache(maxsize=512)
+def halves(color, lit=0):
+    """
+        The song that plays, on the line: what has played, and the rest.
+        What has played is light, and darker only where white writing would
+        drown in it (yellow, green); the rest goes along, so that one still
+        tells them apart
+        @param color as str => its cover's
+        @param lit as float => so much lighter is the rest, under the mouse
+        @return ((float, float, float), (float, float, float))
+    """
+    (hue, ignore, strength) = rgb_to_hls(*rgb(color))
+    light = PLAYED
+    while contrast(named(hls_to_rgb(hue, light, min(strength, 0.4))),
+                   ON_LINE) < READS:
+        light -= 0.005
+    return (hls_to_rgb(hue, light, min(strength, 0.4)),
+            hls_to_rgb(hue, 0.27 - (PLAYED - light) * 0.4 + lit,
+                       min(strength, 0.36)))
 
 
 def marked(accent, ground=GROUND, least=SEEN):

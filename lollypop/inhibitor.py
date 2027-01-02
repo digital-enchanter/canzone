@@ -18,6 +18,7 @@ from gi.repository import Gtk, Gst
 from gettext import gettext as _
 
 from lollypop.define import App, PowerManagement
+from lollypop.wall_single import single
 
 
 class Inhibitor:
@@ -29,6 +30,7 @@ class Inhibitor:
     def __init__(self):
         self.__cookie = 0
         self.__status_handler_id = None      # The playback listener
+        self.__single_handler_id = None
         self.__override_inhibit = False
 
         # Load and apply the inhibit settings
@@ -50,6 +52,7 @@ class Inhibitor:
     def __disable_react_to_playback(self):
         if self.__status_handler_id is not None:
             App().player.disconnect(self.__status_handler_id)
+            single.disconnect(self.__single_handler_id)
             self.__status_handler_id = None
 
     def __enable_react_to_playback(self):
@@ -58,6 +61,10 @@ class Inhibitor:
                 "status-changed",
                 self.__on_status_changed,
             )
+            # A file that plays by itself (wall_single) keeps the laptop
+            # awake as music does: a recording can be an hour long
+            self.__single_handler_id = single.connect(
+                "changed", lambda x: self.__on_status_changed())
 
     def __on_status_changed(self, player=None):
         """
@@ -65,7 +72,8 @@ class Inhibitor:
         """
         if not player:
             player = App().player
-        if player.get_status() == Gst.State.PLAYING:
+        if player.get_status() == Gst.State.PLAYING or\
+                single.sound is not None and single.sound.is_playing:
             self.__inhibit()
         else:
             self.__uninhibit()

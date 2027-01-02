@@ -14,6 +14,8 @@ The equalizer is made of covers too: pull a column up, and you hear what you see
 
 ![The equalizer: eighteen columns of small covers, some pulled up above a thin line](docs/equalizer.jpg)
 
+A sound that isn't in your library, a download or a voice recording, opens in a small window of its own, and your music goes on when you close it.
+
 No account, no advertising, no counting of what you do. The web is asked only when you want it: for missing covers and names, at MusicBrainz and the Cover Art Archive, for photographs of your artists, at Wikimedia Commons, and for news of a newer version, at GitHub. A record MusicBrainz doesn't know can be added there: their form opens in your browser, filled in, and you send it off yourself. The records in the pictures don't exist: they were drawn for these pictures.
 
 ## Installing
@@ -21,7 +23,7 @@ No account, no advertising, no counting of what you do. The web is asked only wh
 Linux Mint, Ubuntu, Debian: take `canzone_…_all.deb` from the [releases](../../releases) or from [digitalenchanter.org/apps/canzone](https://digitalenchanter.org/apps/canzone/), then
 
 ```bash
-sudo apt install ./canzone_1.4.0_all.deb
+sudo apt install ./canzone_1.4.1_all.deb
 ```
 
 It was made on Linux Mint 22.3, and tried on Ubuntu 22.04 and 26.04 and on Debian 13, and under KDE, Xfce and MATE. On KDE its window casts the shadow you chose for your windows, in Klassy or in Breeze. Whoever used Lollypop finds the library, the stars and the playlists here at the first start. Lollypop's own stay as they are.

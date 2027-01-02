@@ -60,6 +60,23 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.4.1" date="2027-01-02">
+      <description>
+        <p>If you use the equalizer, please update: in 1.3 and 1.4 it could make music far too loud.</p>
+        <ul>
+          <li>The equalizer is right for every recording. Before, after a recording of low quality as the first one, with the treble turned up, everything came out much too loud</li>
+          <li>A sound that isn't in your library opens in a small window of its own, and your music goes on when you close it</li>
+          <li>The white mark no longer runs through the name of the song that plays</li>
+          <li>Covers and names are written into music files by way of a copy, so that no file is damaged if Canzone is closed meanwhile</li>
+          <li>Music on a drive inside your music folder keeps its stars, plays and lists while the drive isn't there</li>
+          <li>A song that was read while it was still being copied is read again when it is whole</li>
+          <li>Thousands of files without any tags are read in far less time</li>
+          <li>With "Songs flow into each other" switched on, the equalizer's switch no longer plays the song twice at once</li>
+          <li>Pulling at the window's edge takes far less memory with a coloured background or the one big picture</li>
+          <li>Whoever comes from Lollypop gets the library also if Lollypop had crashed</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.4.0" date="2027-01-01">
       <description>
         <ul>

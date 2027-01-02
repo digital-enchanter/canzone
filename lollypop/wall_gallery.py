@@ -61,8 +61,11 @@ class Gallery(GObject.Object):
         self.__at_work = None
         self.__desk = None
         self.__desk_seen = 0
+        self.__desk_with = None
         self.said = ""
         GLib.timeout_add_seconds(20, self.__watch)
+        # Somebody said yes to a device: what waited comes in at once
+        together.connect("changed", lambda x: self.__watch())
 
     @property
     def is_on(self):
@@ -93,12 +96,20 @@ class Gallery(GObject.Object):
             phone are looked for
         """
         shelf = self.__together.shelf
+        devices = self.__together.devices
         if shelf is None or self.__desk is not None:
+            return
+        # Nothing of a device is used before somebody said yes to it, and
+        # a cover in the folder doesn't say which device laid it there:
+        # while one waits for its answer, and until the folder was looked
+        # at, all of them wait, and ours aren't laid beside them
+        if devices is None or self.__together.strangers:
             return
         desk = self.__desk = Desk(
             shelf, self.__together.device, self.__together.songs(),
             lambda uri: picture_of([uri]),
-            lambda uri, data: put_picture(uri, data, False), taken_back)
+            lambda uri, data: put_picture(uri, data, False), taken_back,
+            devices)
         looking = App().settings.get_value("network-access").get_boolean()
 
         def work():
@@ -112,6 +123,7 @@ class Gallery(GObject.Object):
             except Exception as e:
                 Logger.error("Gallery::bring_covers(): %s", e)
             self.__desk_seen = age_of(shelf)
+            self.__desk_with = devices
             self.__desk = None
         Thread(target=work, daemon=True).start()
 
@@ -146,8 +158,11 @@ class Gallery(GObject.Object):
             @return bool
         """
         shelf = self.__together.shelf
-        if shelf is not None and self.__desk is None and\
-                age_of(shelf) != self.__desk_seen:
+        # (a device that belongs now may have wished for something long
+        # ago)
+        if shelf is not None and self.__desk is None and (
+                age_of(shelf) != self.__desk_seen or
+                self.__together.devices != self.__desk_with):
             self.bring_covers()
         return True
 

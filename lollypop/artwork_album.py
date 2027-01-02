@@ -12,15 +12,10 @@
 
 from gi.repository import Gio, GdkPixbuf, GLib, Gst
 
-from gettext import gettext as _
-from time import time
-
-from lollypop.helper_task import TaskHelper
 from lollypop.tagreader import Discoverer
 from lollypop.artwork_manager import ArtworkManager, read_picture
 from lollypop.artwork_downloader_album import AlbumArtworkDownloader
 from lollypop.logger import Logger
-from lollypop.wall_theme import NAME
 from lollypop.define import CACHE_PATH, ALBUMS_WEB_PATH, ALBUMS_PATH
 from lollypop.define import ArtSize, StorageType
 from lollypop.define import App, StoreExtention, ArtBehaviour
@@ -450,17 +445,15 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
         """
         store_path = "%s/%s" % (ALBUMS_PATH, album.lp_album_id)
         store_path = self.add_extension(store_path)
-        save_to_tags = App().settings.get_value("save-to-tags")
+        # Lollypop's "save artwork in tags" sent a program outside to write
+        # the cover into every file of the record, and put the folder's own
+        # picture in the bin. Nothing writes into a music file but wall_into
         # Multiple albums at same path
         uri_count = App().albums.get_uri_count(album.uri)
         art_uri = "%s/%s" % (album.uri, self.__favorite)
         art_uri = self.add_extension(art_uri)
-        # Save cover to tags
-        if save_to_tags and data is not None:
-            helper = TaskHelper()
-            helper.run(self.__add_to_tags, album, data)
         # We need to remove favorite if exists
-        if uri_count > 1 or save_to_tags:
+        if uri_count > 1:
             f = Gio.File.new_for_uri(art_uri)
             if f.query_exists():
                 f.trash()
@@ -514,64 +507,3 @@ class AlbumArtwork(ArtworkManager, AlbumArtworkDownloader):
         except Exception as e:
             Logger.error("AlbumArtwork::__get_pixbuf_from_tags(): %s" % e)
         return pixbuf
-
-    def __add_to_tags(self, album, data):
-        """
-            Add image data to album tags
-            @param album as Album
-            @param data as bytes
-        """
-        # https://bugzilla.gnome.org/show_bug.cgi?id=747431
-        bytes = GLib.Bytes.new(data)
-        stream = Gio.MemoryInputStream.new_from_bytes(bytes)
-        pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream,
-                                                           ArtSize.MPRIS,
-                                                           ArtSize.MPRIS,
-                                                           True,
-                                                           None)
-        stream.close()
-        if self.extension == StoreExtention.PNG:
-            cache_path = "%s/lollypop_cover_tags.png" % CACHE_PATH
-            pixbuf.savev(cache_path, "png", [None], [None])
-        else:
-            cache_path = "%s/lollypop_cover_tags.jpg" % CACHE_PATH
-            pixbuf.savev(cache_path, "jpeg", ["quality"], [100])
-        self.__write_image_to_tags(cache_path, album)
-
-    def __write_image_to_tags(self, cache_path, album):
-        """
-            Save album at path to album tags
-            @param cache_path as str
-            @param album as Album
-        """
-        files = []
-        for track in album.tracks:
-            App().tracks.set_mtime(track.id, int(time()) + 10)
-            f = Gio.File.new_for_uri(track.uri)
-            if f.query_exists():
-                files.append(f.get_path())
-        worked = False
-        arguments = [["kid3-cli", "-c", "set picture:'%s' ''" % cache_path],
-                     ["flatpak-spawn", "--host", "kid3-cli",
-                      "-c", "set picture:'%s' ''" % cache_path]]
-        for argv in arguments:
-            argv += files
-            try:
-                (pid, stdin, stdout, stderr) = GLib.spawn_async(
-                    argv, flags=GLib.SpawnFlags.SEARCH_PATH |
-                    GLib.SpawnFlags.STDOUT_TO_DEV_NULL,
-                    standard_input=False,
-                    standard_output=False,
-                    standard_error=False
-                )
-                GLib.spawn_close_pid(pid)
-                worked = True
-                break
-            except Exception as e:
-                Logger.error("AlbumArtwork::__write_image_to_tags(): %s" % e)
-        if worked:
-            self.clean(album)
-            GLib.timeout_add(2000, self.__emit_update, album.id)
-        else:
-            App().notify.send(NAME,
-                              _("You need to install kid3-cli"))

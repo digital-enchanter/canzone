@@ -35,6 +35,7 @@ GROUNDS = (("black", "Black", (GROUND,)),
            # The colour of what plays, and it goes with the music
            ("cover", "The cover", ()))
 SLOWLY = 900     # ms from one ground to the next
+STILL = 150      # ms a size has to stand before a sheet is painted for it
 PANEL = "#181a1d"    # the tool's panel as it lies on the black one
 
 
@@ -113,8 +114,12 @@ class Ground:
         self.__key = None
         # Who wants to know when the colour is another: callable => (str)
         self.on_color = None
-        self.__asked = 0
+        # What ought to lie there, and what does: (w, h, colours)
         self.__wanted = None
+        self.__lies = None
+        # One sheet is painted at a time, and none while sizes keep coming
+        self.__painting = False
+        self.__still_id = None
         self.__sheet = self.__before = None
         self.__since = 0
         self.__tick_id = None
@@ -178,8 +183,12 @@ class Ground:
 
     def __make(self):
         """
-            Paint the sheet beside the window's own work: it has the
-            window's size, so that laying it down costs next to nothing
+            See to it that the sheet wanted lies there. It has the window's
+            size, so that laying it down costs next to nothing, and it is
+            painted beside the window's own work: a tenth of a second and
+            more, and fifty bytes for every dot while it lasts. So while an
+            edge is pulled, none is painted: the one that lies there is
+            stretched, which shows the same colours in the same places
         """
         (w, h) = (self.__widget.get_allocated_width(),
                   self.__widget.get_allocated_height())
@@ -187,32 +196,70 @@ class Ground:
         wanted = (w, h, tuple(colors))
         if w < 50 or h < 50 or wanted == self.__wanted:
             return
-        slowly = self.__wanted is not None and self.__wanted[2] != wanted[2]
+        # Only the size is another, and these colours lie there already
+        sized = self.__lies is not None and self.__lies[2] == wanted[2]
         self.__wanted = wanted
-        self.__asked += 1
-        number = self.__asked
+        if self.__still_id is not None:
+            GLib.source_remove(self.__still_id)
+            self.__still_id = None
         if len(colors) == 1:
-            self.__lay(number, colors[0], slowly)
+            self.__lay(wanted, colors[0])
+        elif sized:
+            self.__still_id = GLib.timeout_add(STILL, self.__on_still)
+        else:
+            self.__paint()
+
+    def __on_still(self):
+        """
+            The size has stood still for a moment
+        """
+        self.__still_id = None
+        self.__paint()
+        return False
+
+    def __paint(self):
+        """
+            Paint the sheet wanted now, unless one is being painted: then
+            that one ends first and starts the next. Whatever was wanted in
+            between is given up
+        """
+        wanted = self.__wanted
+        if self.__painting or wanted == self.__lies or len(wanted[2]) == 1:
             return
+        self.__painting = True
 
         def paint():
+            sheet = None
             try:
-                sheet = diagonal(colors, w, h)
+                sheet = diagonal(list(wanted[2]), wanted[0], wanted[1])
             except Exception as e:
-                Logger.error("Ground::__make(): %s", e)
-                return
-            GLib.idle_add(self.__lay, number, sheet, slowly)
+                Logger.error("Ground::__paint(): %s", e)
+            GLib.idle_add(painted, sheet)
+
+        def painted(sheet):
+            self.__painting = False
+            # Of another size it still serves, stretched. Of other colours
+            # it doesn't
+            if sheet is not None and wanted[2] == self.__wanted[2]:
+                self.__lay(wanted, sheet)
+            if sheet is None or self.__still_id is not None:
+                return False
+            if self.__lies is not None and self.__lies[2] == self.__wanted[2]:
+                # The window went on changing meanwhile: once it rests
+                if self.__lies != self.__wanted:
+                    self.__still_id = GLib.timeout_add(STILL,
+                                                       self.__on_still)
+            else:
+                self.__paint()
+            return False
         Thread(target=paint, daemon=True).start()
 
-    def __lay(self, number, sheet, slowly):
+    def __lay(self, wanted, sheet):
         """
             It is painted
-            @param number as int => only the newest counts
+            @param wanted as (int, int, tuple) => what it was painted for
             @param sheet as (int, int, int)/numpy array
-            @param slowly as bool => out of the one before
         """
-        if number != self.__asked:
-            return False
         if not isinstance(sheet, tuple):
             (h, w) = sheet.shape[:2]
             surface = cairo.ImageSurface.create_for_data(
@@ -220,14 +267,18 @@ class Ground:
             # The array has to live as long as the surface
             sheet = (surface, sheet)
         settings = self.__widget.get_settings()
-        self.__before = self.__sheet if slowly and settings.get_property(
-            "gtk-enable-animations") else None
+        if self.__lies is not None and self.__lies[2] != wanted[2]:
+            # Other colours come out of the ones before
+            self.__before = self.__sheet if settings.get_property(
+                "gtk-enable-animations") else None
+            self.__since = now()
+        # The same colours in another size take the place of the sheet as it
+        # is: a ground that is coming out of another goes on doing so
+        self.__lies = wanted
         self.__sheet = sheet
-        self.__since = now()
         if self.__before is not None and self.__tick_id is None:
             self.__tick_id = self.__widget.add_tick_callback(self.__on_tick)
         self.__widget.queue_draw()
-        return False
 
     def __on_tick(self, *ignore):
         self.__widget.queue_draw()
@@ -258,11 +309,15 @@ class Ground:
             # an area of the graphics chip it wiped out, at scale 1, all that
             # was drawn after it
             cr.push_group()
-            # While the window is pulled larger the old one is stretched
+            # While the window's edge is pulled the old one is stretched,
+            # the quick way, and up to the very edge
             cr.scale(w / surface.get_width(), h / surface.get_height())
             cr.set_source_surface(surface, 0, 0)
             if (w, h) == (surface.get_width(), surface.get_height()):
                 cr.get_source().set_filter(cairo.FILTER_NEAREST)
+            else:
+                cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+                cr.get_source().set_extend(cairo.EXTEND_PAD)
             cr.paint()
             cr.pop_group_to_source()
             cr.paint_with_alpha(alpha)

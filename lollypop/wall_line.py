@@ -21,8 +21,9 @@ import cairo
 from lollypop.define import App
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
-from lollypop.wall_moments import flicked_to, held_at, moment_at
-from lollypop.wall_accent import accent
+from lollypop.wall_moments import (
+    beside_mark, flicked_to, held_at, moment_at)
+from lollypop.wall_accent import accent, halves
 from lollypop.wall_theme import (
     LINE, TEXT, TEXT2, ease, icon, ms, now, rgb, rounded, tone, wheel, wide,
     write)
@@ -39,8 +40,21 @@ NEAR = 11         # so far from the white mark is still on it
 HOME = 20         # seconds alone before the line goes back to what plays
 BUTTON = 17       # half the button that stands on the mark in the middle
 BESIDE = 25       # so much room the words give it
+CLEAR = 8         # and the white mark alone, when it runs through them
+(NAME, MAKER) = ((9, 30), (30, 49))   # from where to where the two writings are
 HOLDS = 9         # px: so near a song's beginning holds on to the mark
 GLIDE_MS = 380    # a flick runs on to where it ends
+
+
+def pieces_of(left_out):
+    """
+        The white mark on the songs: whole, or without the writing it would
+        run through
+        @param left_out as [(int, int)] => see NAME and MAKER
+        @return [(int, int)] => from where to where
+    """
+    edges = (0, NAME[0], MAKER[0], MAKER[1], TALL)
+    return [part for part in zip(edges, edges[1:]) if part not in left_out]
 
 
 class Piece:
@@ -720,20 +734,62 @@ class Line(Gtk.DrawingArea):
         cr.save()
         cr.rectangle(x, 0, max(1, long), TALL)
         cr.clip()
-        light = 0.27 if i == 0 else 0.135 if i < 0 else 0.21
-        cr.set_source_rgb(*tone(color, light + lit, 0.36 if i >= 0
-                                else 0.24))
+        played = (at - piece.x) * self.__scale
+        if i == 0:
+            (light, rest) = halves(color, lit)
+            cr.set_source_rgb(*rest)
+        else:
+            cr.set_source_rgb(*tone(color, (0.135 if i < 0 else 0.21) + lit,
+                                    0.24 if i < 0 else 0.36))
         cr.paint()
         if i == 0:
-            played = (at - piece.x) * self.__scale
             cr.rectangle(x, 0, played, TALL)
-            cr.set_source_rgb(*tone(color, 0.44, 0.4))
+            cr.set_source_rgb(*light)
             cr.fill()
-            cr.rectangle(x + played - 1, 0, 2, TALL)
+        has_cover = cover is not None and long > 120 and\
+            (piece.first or i == 0)
+        inner = x + (60 if has_cover else 9)
+        words = []
+        left_out = []
+        if long > 40:
+            name = row.name if row is not None else piece.track.name
+            below = (row.artists if row is not None else "")\
+                if piece.first or i == 0 else ms(piece.seconds * 1000)
+            # Each with its size, whether it is bold, and its part of the mark
+            words = [(name, 14, i == 0, NAME), (below, 12.5, False, MAKER)]
+            if self.__centred:
+                # The words stay in sight while their song is
+                inner = max(inner, EDGE + 9)
+            end = x + long - 6
+            room = end - inner
+            mark = self.mark if self.__centred else x + played
+            if self.__centred and mark + BESIDE > inner and\
+                    mark - BESIDE < x + long:
+                # The button would lie on them: they stand behind it, and
+                # once it has gone by, in their place before it
+                longest = max(wide(self, *w[:3]) for w in words)
+                before = mark - BESIDE - inner
+                behind = end - mark - BESIDE
+                if longest > before:
+                    if behind >= min(longest, before):
+                        (inner, room) = (mark + BESIDE, behind)
+                    else:
+                        room = before
+            elif i == 0 and mark + CLEAR > inner:
+                long_ones = [wide(self, *w[:3]) for w in words]
+                (inner, leaves) = beside_mark(inner, end, max(long_ones),
+                                              mark, CLEAR)
+                room = end - inner
+                if leaves:
+                    left_out = [w[3] for (w, size) in zip(words, long_ones)
+                                if inner - 4 < mark <
+                                inner + min(size, room) + 4]
+        if i == 0:
             cr.set_source_rgb(1, 1, 1)
+            for (top, low) in pieces_of(left_out):
+                cr.rectangle(x + played - 1, top, 2, low - top)
             cr.fill()
-        inner = x + 9
-        if cover is not None and long > 120 and (piece.first or i == 0):
+        if has_cover:
             size = cover.thumb_size
             cr.save()
             self.__stand(cr, x + 29, 29)
@@ -742,35 +798,12 @@ class Line(Gtk.DrawingArea):
             cr.set_source_surface(cover.thumb, 0, 0)
             cr.paint_with_alpha(0.55 if i < 0 else 1)
             cr.restore()
-            inner = x + 60
-        if long > 40:
-            name = row.name if row is not None else piece.track.name
-            below = (row.artists if row is not None else "")\
-                if piece.first or i == 0 else ms(piece.seconds * 1000)
-            if self.__centred:
-                # The words stay in sight while their song is
-                inner = max(inner, EDGE + 9)
-            room = x + long - inner - 6
-            mark = self.mark
-            if self.__centred and mark + BESIDE > inner and\
-                    mark - BESIDE < x + long:
-                # The button would lie on them: they stand behind it, and
-                # once it has gone by, in their place before it
-                words = max(wide(self, name, 14, i == 0),
-                            wide(self, below, 12.5))
-                before = mark - BESIDE - inner
-                behind = x + long - 6 - mark - BESIDE
-                if words > before:
-                    if behind >= min(words, before):
-                        (inner, room) = (mark + BESIDE, behind)
-                    else:
-                        room = before
-            write(self, cr, name, inner, 11, room, 14,
-                  "#ffffff" if i == 0 else TEXT if i > 0 else "#b4b9c2",
-                  i == 0)
-            write(self, cr, below, inner, 31, room, 12.5,
-                  "#f1f3f5" if i == 0 else "#c6cad1" if i > 0
-                  else "#8f95a0")
+        for ((text, size, bold, part), y, color) in zip(
+                words, (11, 31), ("#ffffff" if i == 0 else TEXT if i > 0
+                                  else "#b4b9c2",
+                                  "#f1f3f5" if i == 0 else "#c6cad1" if i > 0
+                                  else "#8f95a0")):
+            write(self, cr, text, inner, y, room, size, color, bold)
         cr.restore()
 
     def __draw_ruler(self, cr, mark, at, width, under):
@@ -1179,7 +1212,11 @@ class Line(Gtk.DrawingArea):
                 to = flicked_to(self.__raw, self.__raw + self.__speed * 9 /
                                 self.__scale, self.__line(),
                                 14 / self.__scale)
-            if abs(to - self.__choosing) * self.__scale < 1:
+            if self.__choosing is None:
+                # The song ended under the resting hand: the line shows
+                # the next one already, and there is nothing to go to
+                pass
+            elif abs(to - self.__choosing) * self.__scale < 1:
                 self.__choose(to)
             else:
                 self.__slide = (self.__choosing, to, now())

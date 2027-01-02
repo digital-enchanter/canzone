@@ -15,6 +15,8 @@ from collections import deque
 from datetime import datetime
 from gettext import gettext as _
 
+import json
+import os
 import re
 from gi.repository import GLib, GObject, Gio
 
@@ -23,9 +25,11 @@ from gi.repository.Gio import FILE_ATTRIBUTE_STANDARD_NAME, \
                               FILE_ATTRIBUTE_STANDARD_IS_HIDDEN,\
                               FILE_ATTRIBUTE_STANDARD_IS_SYMLINK,\
                               FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET,\
+                              FILE_ATTRIBUTE_STANDARD_SIZE,\
                               FILE_ATTRIBUTE_TIME_MODIFIED,\
                               FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,\
-                              FILE_ATTRIBUTE_ID_FILE
+                              FILE_ATTRIBUTE_ID_FILE,\
+                              FILE_ATTRIBUTE_ID_FILESYSTEM
 
 from time import time, monotonic
 from queue import Empty, Queue
@@ -36,7 +40,7 @@ from multiprocessing import cpu_count
 from lollypop.collection_item import CollectionItem
 from lollypop.inotify import Inotify
 from lollypop.define import App, ScanType, Type, StorageType, ScanUpdate
-from lollypop.define import FileType, LovedFlags
+from lollypop.define import FileType, LovedFlags, LOLLYPOP_DATA_PATH
 from lollypop.sqlcursor import SqlCursor
 from lollypop.tagreader import TagReader, Discoverer
 from lollypop import wall_names, wall_tags
@@ -50,16 +54,26 @@ from lollypop.utils import emit_signal, profile
 from lollypop.utils import get_lollypop_album_id, get_lollypop_track_id
 
 
-SCAN_QUERY_INFO = "{},{},{},{},{},{},{}".format(
+SCAN_QUERY_INFO = "{},{},{},{},{},{},{},{},{}".format(
                                        FILE_ATTRIBUTE_STANDARD_NAME,
                                        FILE_ATTRIBUTE_STANDARD_TYPE,
+                                       FILE_ATTRIBUTE_STANDARD_SIZE,
                                        FILE_ATTRIBUTE_STANDARD_IS_HIDDEN,
                                        FILE_ATTRIBUTE_STANDARD_IS_SYMLINK,
                                        FILE_ATTRIBUTE_STANDARD_SYMLINK_TARGET,
                                        FILE_ATTRIBUTE_TIME_MODIFIED,
-                                       FILE_ATTRIBUTE_ID_FILE)
+                                       FILE_ATTRIBUTE_ID_FILE,
+                                       FILE_ATTRIBUTE_ID_FILESYSTEM)
+
+# The folders below the music folders on which another drive was seen, with
+# something on it: a card, a network folder, a link to either
+DRIVES = LOLLYPOP_DATA_PATH + "/drives.json"
 
 PATIENCE = 60       # seconds for one file: then it is left alone
+# A file written to in its last seconds may still be in the middle of being
+# copied: what is read of it is read once more when it stands still
+YOUNG = 5
+UNSURE = -1         # noted as the size of such a file
 MOST_LOST = 8       # so many that never answer, and the drive is gone
 
 MUSIC = re.compile(r"\.(mp3|flac|wav|m4a|m4b|mp4|ogg|oga|opus|aac|wma|ape|wv|"
@@ -127,6 +141,11 @@ class Run:
         self.at = {}                # thread: (uri, since when)
         self.lost = set()           # threads that never came back from a file
         self.present = set()        # every file there is
+        self.sizes = {}             # and how large each is
+        self.walked = 0             # when that was seen
+        self.known = {}             # uri: (number, size) in the library
+        self.to_note = []           # (size, number) of songs that had none
+        self.young = set()          # folders with files still written to
         self.songs = None           # see CollectionScanner.__find_moved()
         self.albums = set()         # those whose songs were read or left
         self.notified = set()
@@ -157,7 +176,25 @@ class CollectionScanner(GObject.GObject, TagReader):
         # file that somebody opens meanwhile
         self.__saving = RLock()
         self.__pending_new_artist_ids = []
+        # See __artists_together()
+        self.__sums = {}
         self.__history = History()
+        # What is away today. See __is_away_below()
+        self.__away_roots = ()
+        self.__away = {}
+        self.__away_tops = set()
+        # Folders that a look passed over: they were walked under another
+        # address. {as it was passed over: as it was walked}, see under()
+        self.__passed = {}
+        self.__drives = {}
+        # Folders to look into once more, and the clock that waits for it
+        self.__again = set()
+        self.__again_id = None
+        try:
+            with open(DRIVES, encoding="utf-8") as f:
+                self.__drives = dict(json.load(f))
+        except (OSError, ValueError):
+            pass
         self.kept_dates = {}
         self.__disable_compilations = not App().settings.get_value(
                 "show-compilations")
@@ -274,6 +311,9 @@ class CollectionScanner(GObject.GObject, TagReader):
                                                  item.album_name,
                                                  item.mb_track_id)
 
+        if track_id is not None:
+            # It may stand anywhere among the songs of its record
+            self.__sums.pop(item.album_id, None)
         # Add track to db
         Logger.debug("CollectionScanner::save_track(): Add track")
         item.track_id = App().tracks.add(item.track_name,
@@ -294,7 +334,8 @@ class CollectionScanner(GObject.GObject, TagReader):
                                          item.lp_track_id,
                                          item.bpm,
                                          item.storage_type,
-                                         track_id)
+                                         track_id,
+                                         item.size)
         Logger.debug("CollectionScanner::save_track(): Update track")
         self.update_track(item)
         Logger.debug("CollectionScanner::save_track(): Update album")
@@ -314,8 +355,7 @@ class CollectionScanner(GObject.GObject, TagReader):
             if item.compilation:
                 new_album_artist_ids = [Type.COMPILATIONS]
             else:
-                new_album_artist_ids = App().albums.calculate_artist_ids(
-                    item.album_id, self.__disable_compilations)
+                new_album_artist_ids = self.__artists_together(item)
             App().albums.set_artist_ids(item.album_id, new_album_artist_ids)
             # We handle artists already created by any previous save_track()
             item.new_album_artist_ids = []
@@ -347,6 +387,25 @@ class CollectionScanner(GObject.GObject, TagReader):
             App().tracks.add_artist(item.track_id, artist_id)
         for genre_id in item.genre_ids:
             App().tracks.add_genre(item.track_id, genre_id)
+
+    def __artists_together(self, item):
+        """
+            The artists of a record whose songs name none for it. Its songs
+            are summed up once for all that are saved together, and each that
+            comes after is counted on: see AlbumsDatabase.sum_artists()
+            @param item as CollectionItem => a song that was just saved
+            @return [int]
+        """
+        summed = self.__sums.get(item.album_id)
+        if summed is None:
+            summed = self.__sums[item.album_id] = App().albums.sum_artists(
+                item.album_id)
+        else:
+            App().albums.add_to_sum(summed, item.track_id,
+                                    App().tracks.get_artist_ids(
+                                        item.track_id))
+        return App().albums.artists_of_sum(summed,
+                                           self.__disable_compilations)
 
     def is_locked(self):
         """
@@ -445,11 +504,17 @@ class CollectionScanner(GObject.GObject, TagReader):
                     ([(mtime, file)], [dir], [stream])
         """
         files = []
+        # How large each file is, for a reading
+        sizes = {} if run is None else run.sizes
         dirs = []
         streams = []
         walk = deque()
         links = deque()
-        seen = set()
+        seen = {}
+        # See __is_away_below(): folders that lie in one that was walked,
+        # and those of them that are on another drive than it
+        drives = dict(self.__drives)
+        (inside, apart) = (set(), set())
         for uri in uris:
             if urlparse(uri).scheme in ["http", "https"]:
                 streams.append(uri)
@@ -474,18 +539,27 @@ class CollectionScanner(GObject.GObject, TagReader):
                 if info.get_file_type() == Gio.FileType.REGULAR:
                     # Only happens if files passed as args
                     files.append((get_mtime(info), uri))
+                    sizes[uri] = info.get_size()
                     continue
                 elif info.get_file_type() != Gio.FileType.DIRECTORY:
                     continue
                 own = info.get_attribute_string(FILE_ATTRIBUTE_ID_FILE)
                 if own and own in seen or uri.count("/") > 100:
+                    if run is not None and own and own in seen and\
+                            under(seen[own]) != under(uri):
+                        # Songs the library knows under this address have
+                        # the other one now
+                        self.__passed[under(uri)] = under(seen[own])
                     continue
-                seen.add(own)
+                seen[own] = uri
                 dirs.append(uri)
+                drive = info.get_attribute_string(FILE_ATTRIBUTE_ID_FILESYSTEM)
                 infos = f.enumerate_children(SCAN_QUERY_INFO,
                                              Gio.FileQueryInfoFlags.NONE,
                                              None)
+                is_empty = True
                 for info in infos:
+                    is_empty = False
                     kind = info.get_file_type()
                     if info.get_is_hidden() and is_aside(
                             info.get_name(), kind == Gio.FileType.DIRECTORY):
@@ -496,13 +570,32 @@ class CollectionScanner(GObject.GObject, TagReader):
                     if kind == Gio.FileType.DIRECTORY:
                         (links if info.get_is_symlink() else walk).append(
                             child_uri)
+                        inside.add(child_uri)
+                        if drive and info.get_attribute_string(
+                                FILE_ATTRIBUTE_ID_FILESYSTEM) not in (
+                                    None, drive):
+                            apart.add(child_uri)
                     elif kind == Gio.FileType.REGULAR:
                         # A pipe or a device would never end
                         files.append((get_mtime(info), child_uri))
+                        sizes[child_uri] = info.get_size()
                 infos.close(None)
+                # One that is empty today keeps what is noted of it
+                if not is_empty and drive and uri in apart:
+                    drives[under(uri)] = drive
+                elif not is_empty and uri in inside:
+                    drives.pop(under(uri), None)
             except Exception as e:
                 Logger.error("CollectionScanner::__get_objects_for_uris(): %s"
                              % e)
+        if run is not None and drives != self.__drives:
+            self.__drives = drives
+            try:
+                with open(DRIVES + ".new", "w", encoding="utf-8") as f:
+                    json.dump(drives, f, ensure_ascii=False, indent=1)
+                os.replace(DRIVES + ".new", DRIVES)
+            except OSError as e:
+                Logger.warning("CollectionScanner: %s", e)
         return (files, dirs, streams)
 
     @profile
@@ -515,21 +608,29 @@ class CollectionScanner(GObject.GObject, TagReader):
         items = []
         try:
             App().art.clean_rounded()
+            (self.__away, self.__passed) = ({}, {})
+            self.__away_tops = set()
             (files, dirs, streams) = self.__get_objects_for_uris(
                 run, run.uris)
+            run.walked = int(time())
             if run.stopped.is_set():
                 return
+            # Now, not after the reading: what is copied in while a long
+            # first reading goes on is noticed, and read after it
+            self.__add_monitor(run, dirs)
             run.present = {uri for (mtime, uri) in files}
             # A music folder that isn't there today, or is empty, is a drive
             # that is away: its songs stay in the library
             roots = [under(uri) for uri in App().settings.get_music_uris()]
             away = [root for root in roots if self.__is_away(run, root)]
+            self.__away_roots = tuple(away)
             known = App().tracks.get_uris()
             missed = [root for root in away
                       if any(uri.startswith(root) for uri in known)]
             if missed and run.scan_type == ScanType.FULL:
                 GLib.idle_add(self.__say_away, missed)
             mtimes = App().tracks.get_mtimes()
+            run.known = App().tracks.get_sizes()
             files.sort(reverse=True)
             run.files.extend(files)
             # * 2 => Scan + Save
@@ -538,11 +639,13 @@ class CollectionScanner(GObject.GObject, TagReader):
             readers = [App().task_helper.run(self.__read_files, run, mtimes)
                        for i in range(max(1, min(5, cpu_count() // 2)))]
             items = self.__save_while_read(run, readers, mtimes)
+            self.__note_sizes(run)
             if run.stopped.is_set():
                 return
+            if run.young:
+                GLib.idle_add(self.__look_again, run.young)
             self.__remove_old_tracks(run, known, roots, away)
             self.__tidy(run)
-            self.__add_monitor(run, dirs)
         except Exception as e:
             Logger.warning("CollectionScanner::__scan(): %s", e)
         finally:
@@ -569,6 +672,41 @@ class CollectionScanner(GObject.GObject, TagReader):
             return is_empty
         except GLib.Error:
             return True
+
+    def __note_sizes(self, run):
+        """
+            Note how large the files are whose songs were read before sizes
+            were noted: once, after the update, and nothing is read for it
+            @param run as Run
+        """
+        if not run.to_note:
+            return
+        with self.__saving:
+            SqlCursor.add(App().db)
+            try:
+                App().tracks.set_sizes(run.to_note)
+            except Exception as e:
+                Logger.warning("CollectionScanner::__note_sizes(): %s", e)
+            finally:
+                SqlCursor.remove(App().db)
+
+    def __look_again(self, folders=None):
+        """
+            Files were still being written to: look into their folders once
+            more when they may stand still. One clock, whoever asks
+            @param folders as {str}/None => None: the clock has run
+            @return bool
+        """
+        if folders is None:
+            (folders, self.__again) = (sorted(self.__again), set())
+            self.__again_id = None
+            self.update(ScanType.NEW_FILES, folders)
+            return False
+        self.__again |= folders
+        if self.__again_id is None:
+            self.__again_id = GLib.timeout_add_seconds(YOUNG + 1,
+                                                       self.__look_again)
+        return False
 
     def __scan_to_handle(self, uri):
         """
@@ -604,7 +742,19 @@ class CollectionScanner(GObject.GObject, TagReader):
                 (mtime, uri) = run.files.popleft()
             except IndexError:
                 break
-            if mtime <= mtimes.get(uri, 0):
+            came = mtimes.get(uri)
+            size = run.sizes.get(uri)
+            (number, noted) = run.known.get(uri, (None, None))
+            is_young = 0 <= run.walked - mtime < YOUNG
+            if came is not None and mtime <= came and noted in (None, size):
+                # As it was when it was read
+                if noted is None and number is not None and size is not None:
+                    run.to_note.append((size, number))
+                self.__update_progress(run, 2, 0.1)
+                continue
+            elif came is not None and noted == UNSURE and is_young:
+                # Still written to: not read again and again meanwhile
+                run.young.add(uri.rsplit("/", 1)[0])
                 self.__update_progress(run, 2, 0.1)
                 continue
             run.at[me] = (uri, monotonic())
@@ -612,12 +762,17 @@ class CollectionScanner(GObject.GObject, TagReader):
                 if self.__scan_to_handle(uri):
                     # Do not use mtime if not intial scan
                     if mtimes:
-                        # A song only named anew keeps its old date. And one
-                        # from the future isn't read again and again
-                        mtime = self.kept_dates.pop(uri, max(mtime,
-                                                             int(time())))
-                    run.tags.put((uri, self.__get_tags(discoverer, uri,
-                                                       mtime)))
+                        # A song only named anew keeps its old date, and so
+                        # does one that is read again for its size alone.
+                        # And one from the future isn't read again and again
+                        mtime = self.kept_dates.pop(
+                            uri, came if came is not None and mtime <= came
+                            else max(mtime, int(time())))
+                    tags = self.__get_tags(discoverer, uri, mtime)
+                    tags["size"] = UNSURE if is_young else size
+                    if is_young:
+                        run.young.add(uri.rsplit("/", 1)[0])
+                    run.tags.put((uri, tags))
                     self.__update_progress(run, 1)
                 else:
                     self.__update_progress(run, 2, 0.1)
@@ -676,6 +831,8 @@ class CollectionScanner(GObject.GObject, TagReader):
         items = []
         with self.__saving:
             SqlCursor.add(App().db)
+            # What is summed up holds as long as nobody else can write
+            self.__sums = {}
             try:
                 with SqlCursor(App().db) as sql:
                     sql.execute("BEGIN IMMEDIATE")
@@ -687,9 +844,11 @@ class CollectionScanner(GObject.GObject, TagReader):
                                                        storage_type))
                         except Exception as e:
                             sql.execute("ROLLBACK TO song")
+                            self.__sums = {}
                             Logger.error("Saving file: %s, %s" % (uri, e))
                         sql.execute("RELEASE song")
             finally:
+                self.__sums = {}
                 SqlCursor.remove(App().db)
         notified = set() if run is None else run.notified
         for item in items:
@@ -721,11 +880,18 @@ class CollectionScanner(GObject.GObject, TagReader):
         """
         try:
             discoverer = Discoverer()
+            self.__away = {}
             roots = [under(uri) for uri in App().settings.get_music_uris()]
             track_ids = []
             for uri in uris:
                 (files, dirs, streams) = self.__get_objects_for_uris(None,
                                                                      [uri])
+                if streams and not App().settings.get_value("network-access"):
+                    # "The internet" is off in the preferences: then nothing
+                    # is played from it either, whoever hands the address
+                    # over, the command line or another program
+                    Logger.warning("Not opened, the internet is off: %s", uri)
+                    streams = []
                 ready = [(uri, self.__get_stream(uri)) for uri in streams]
                 for (mtime, uri) in sorted(files, key=lambda f: f[1]):
                     track_id = App().tracks.get_id_by_uri(uri)
@@ -778,6 +944,8 @@ class CollectionScanner(GObject.GObject, TagReader):
                     self.__is_gone(uri):
                 Logger.warning("Removed, file has been deleted: %s", uri)
                 gone.append(uri)
+        if self.__away_tops and run.scan_type == ScanType.FULL:
+            GLib.idle_add(self.__say_away, sorted(self.__away_tops))
         for n in range(0, len(gone), 40):
             if run.stopped.is_set():
                 return
@@ -793,11 +961,60 @@ class CollectionScanner(GObject.GObject, TagReader):
 
     def __is_gone(self, uri):
         """
-            True if there is no such file
+            True if there is no such file for good: it isn't there, and not
+            because its drive is away today. Or if it is there, but the look
+            that goes on passed its folder over, which it walked under
+            another address: then the song has that address now
             @param uri as str
             @return bool
         """
-        return not Gio.File.new_for_uri(uri).query_exists()
+        if self.__passed and uri.startswith(tuple(self.__passed)):
+            return True
+        return not Gio.File.new_for_uri(uri).query_exists() and\
+            not uri.startswith(self.__away_roots) and\
+            not self.__is_away_below(uri)
+
+    def __is_away_below(self, uri):
+        """
+            Is the folder of a song that isn't there on a drive that is away
+            today? Going up from it to the first folder that is there: what
+            is missing below that one is a link that leads nowhere; or that
+            one lies there empty and isn't on the drive it was seen on when
+            it had something in it: where a card or a network folder is put.
+            A folder somebody emptied is on its drive still: its songs are
+            deleted, not away
+            @param uri as str
+            @return bool
+        """
+        if not uri.startswith("file://"):
+            return False
+        folder = uri.rsplit("/", 1)[0]
+        if folder not in self.__away:
+            is_away = False
+            try:
+                there = GLib.filename_from_uri(folder)[0]
+                missing = None
+                while not os.path.exists(there) and\
+                        os.path.dirname(there) != there:
+                    (missing, there) = (there, os.path.dirname(there))
+                top = under(GLib.filename_to_uri(there))
+                if missing is None:
+                    pass
+                elif os.path.islink(missing):
+                    (is_away, top) = (True, GLib.filename_to_uri(missing))
+                elif self.__drives.get(top):
+                    info = Gio.File.new_for_path(there).query_info(
+                        FILE_ATTRIBUTE_ID_FILESYSTEM,
+                        Gio.FileQueryInfoFlags.NONE, None)
+                    is_away = not os.listdir(there) and\
+                        info.get_attribute_string(
+                            FILE_ATTRIBUTE_ID_FILESYSTEM) != self.__drives[top]
+                if is_away:
+                    self.__away_tops.add(top)
+            except Exception as e:
+                Logger.warning("CollectionScanner::__is_away_below(): %s", e)
+            self.__away[folder] = is_away
+        return self.__away[folder]
 
     def __take_out(self, run, uri):
         """
@@ -1044,6 +1261,7 @@ class CollectionScanner(GObject.GObject, TagReader):
              values) = App().tracks.get_known(track_id)
             stats = Stats(*values)
             App().tracks.remove(track_id)
+            self.__sums.pop(album_id, None)
             if run is not None:
                 run.albums.add(album_id)
         else:

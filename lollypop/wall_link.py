@@ -231,7 +231,9 @@ class Link(GObject.Object):
             len(changes.base.get(STARS, [])),
             "%d songs on the phone's lists aren't on this computer."
             % changes.lost if changes.lost else "")
-        if not error:
+        if not error and not App().settings.get_value("together"):
+            # From now on whenever it is plugged in. Not beside the music
+            # folder's way: two ways of agreeing would undo each other
             App().settings.set_boolean("phone-sync", True)
         self.emit("renewed")
         self.emit("changed")

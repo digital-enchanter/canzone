@@ -138,6 +138,7 @@ class Together(GObject.Object):
         self.__timeout_id = None
         self.__monitor = None
         self.__others = {}
+        self.__belonging = None
         # Asked before others come in for the first time, and before a merge
         # that takes much away
         self.strangers = []
@@ -167,6 +168,16 @@ class Together(GObject.Object):
             @return str/None
         """
         return self.__shelf.path if self.__shelf is not None else None
+
+    @property
+    def devices(self):
+        """
+            The other devices in the folder that belong to us: somebody
+            said yes to them, here or on one of them
+            @return {str}/None => their ids; None as long as nobody has
+                                  looked into the folder
+        """
+        return self.__belonging
 
     def songs(self):
         """
@@ -214,6 +225,7 @@ class Together(GObject.Object):
             self.__monitor.cancel()
             self.__monitor = None
         self.__shelf = None
+        self.__belonging = None
         self.__count({}, None)
 
     def soon(self, wait=SOON_MS):
@@ -257,15 +269,17 @@ class Together(GObject.Object):
         ours = {n: v for (n, v) in found.items() if n[:10] == self.device}
         first = not state["sets"]
         mine = set(state["sets"])
-        (known, self.strangers) = ([], [])
+        (known, self.strangers, belonging) = ([], [], set())
         for (name, view) in found.items():
             if ".plays" in name or name[:10] == self.device:
                 continue
             if mine & set(view.get("sets", [])):
                 known.append(view)
+                belonging.add(name[:10])
                 mine |= set(view.get("sets", []))
             else:
                 self.strangers.append(view)
+        self.__belonging = belonging
         if first:
             state["sets"] = sorted(mine) or [sync.new_id()]
         state["clock"] = max(state["clock"], sync.clock_of(

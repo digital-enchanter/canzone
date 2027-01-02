@@ -42,7 +42,8 @@ class Desk:
         One look at the shared covers
     """
 
-    def __init__(self, shelf, device, songs, chosen, put, gone=dict):
+    def __init__(self, shelf, device, songs, chosen, put, gone=dict,
+                 devices=None):
         """
             Init desk
             @param shelf as str => the shared hidden folder
@@ -55,8 +56,13 @@ class Desk:
             @param gone as function => (): {str: [int, str]}, uris whose
                    covers were taken back here by hand: when, and which
                    picture it was
+            @param devices as {str}/None => the other devices that belong
+                   to us. Only their word that a cover was taken back
+                   counts, and only their wishes are looked for; None:
+                   whoever wrote one
         """
         self.__gone = gone
+        self.__devices = devices
         self.__own_gone = "%s/gone-%s.json" % (self.__at(shelf), device)
         self.__folder = self.__at(shelf)
         self.__answers = "%s/answers-%s.json" % (self.__folder, device)
@@ -78,25 +84,39 @@ class Desk:
         paths = {uri: path for (path, uri) in self.__songs.items()}
         ours = {paths[uri]: at for (uri, at) in self.__gone().items()
                 if uri in paths}
-        if ours and load(self.__own_gone) != ours:
+        # Also when the last word was taken back here, by choosing the
+        # same picture once more: left lying there, it would take that
+        # picture from the others as often as it is laid down
+        if self.__songs and load(self.__own_gone) != ours:
             self.__write(os.path.basename(self.__own_gone), json.dumps(
                 ours, ensure_ascii=False).encode("utf-8", "surrogatepass"))
-        everywhere = {path: [tuple(word)] for (path, word) in ours.items()}
+        everywhere = {}
+        for (path, word) in ours.items():
+            self.__hear(everywhere, path, word)
         if os.path.isdir(self.__folder):
             for name in os.listdir(self.__folder):
                 if GONE.match(name) and name != os.path.basename(
-                        self.__own_gone):
+                        self.__own_gone) and self.__belongs(name[5:15]):
                     for (path, word) in load("%s/%s" % (self.__folder,
                                                         name)).items():
-                        if isinstance(word, (int, float)):
-                            # From before they named the picture
-                            word = (word, None)
-                        if isinstance(word, (list, tuple)) and\
-                                len(word) == 2 and\
-                                isinstance(word[0], (int, float)):
-                            everywhere.setdefault(path, []).append(
-                                tuple(word))
+                        self.__hear(everywhere, path, word)
         return everywhere
+
+    @staticmethod
+    def __hear(everywhere, path, word):
+        """
+            Take in one word that a cover was taken back, ours or another
+            device's, if it is one
+            @param everywhere as {str: [(int, str)]}
+            @param path as str
+            @param word as [int, str]/int
+        """
+        if isinstance(word, (int, float)):
+            # From before they named the picture
+            word = (word, None)
+        if isinstance(word, (list, tuple)) and len(word) == 2 and\
+                isinstance(word[0], (int, float)):
+            everywhere.setdefault(path, []).append(tuple(word))
 
     def exchange(self):
         """
@@ -158,7 +178,7 @@ class Desk:
         answers = load(self.__answers)
         changed = []
         for name in sorted(os.listdir(self.__folder)):
-            if not WISHES.match(name):
+            if not WISHES.match(name) or not self.__belongs(name[7:17]):
                 continue
             for (path, wish) in load("%s/%s" % (self.__folder, name)).items():
                 if self.stopped:
@@ -185,6 +205,14 @@ class Desk:
                     answers, ensure_ascii=False).encode(
                         "utf-8", "surrogatepass"))
         return changed
+
+    def __belongs(self, device):
+        """
+            True if what this device wrote counts here
+            @param device as str => its id
+            @return bool
+        """
+        return self.__devices is None or device in self.__devices
 
     def __write(self, name, data):
         """

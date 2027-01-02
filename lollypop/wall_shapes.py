@@ -207,7 +207,13 @@ def compose(target, covers, across, down, seed=1):
         return np.concatenate([middle * 3, (a - middle) * 0.9],
                               1).reshape(len(a), -1)
     (ft, fc) = (features(t), features(c))
-    far = (ft ** 2).sum(1)[:, None] + (fc ** 2).sum(1)[None] - 2 * ft @ fc.T
+    # Stones times covers, in numbers of four bytes: with 2,048 covers on a
+    # large screen that is hundreds of megabytes. So it is one table, worked
+    # out in its own place, and not three of them for a moment
+    far = ft @ fc.T
+    far *= -2
+    far += (ft ** 2).sum(1)[:, None]
+    far += (fc ** 2).sum(1)[None]
     (cells, count) = far.shape
     # A cover that hangs there already is less welcome
     worth = float(np.median(far.min(1))) + 0.02
@@ -331,7 +337,7 @@ class Stones:
     """
 
     def __init__(self, count, sphere, before, after, hangs=None, behind=(),
-                 narrow=(), thin=0.3):
+                 narrow=(), thin=0.3, under=()):
         """
             Init stones
             @param count as int => covers
@@ -345,6 +351,11 @@ class Stones:
                    sphere shows: out of which cover each of them grows
             @param narrow as {int} => letters: narrower than a cover
             @param thin as float => by how much
+            @param under as [(int, float, float, (float, float, float),
+                   float)] => a picture that lies under the one that comes
+                   until that is whole, its stones in places and of a size
+                   of their own: the cover, where, the colour there, and
+                   how many times a stone of the new one
         """
         real = count - len(behind)
         self.fixed = array("f")
@@ -352,6 +363,17 @@ class Stones:
         self.of = [[] for i in range(count)]
         self.at_place = {}
         self.in_cell = {}
+        # They come first: what is drawn later lies above
+        below = []
+        for (i, x, y, color, size) in under:
+            if i < count:
+                number = i if i < real else behind[i - real]
+                below.append((i, len(self.loose) // LOOSE))
+                self.fixed.extend((-number - 1, -number - 1, pi, 0, x, y, x,
+                                   y, *color, size, *color, 0))
+                # Too late for the way from the old picture to the new: they
+                # stay as they are for all of it
+                self.loose.extend((i, -1, 0, 0, 0, 0, 0, 3))
         spots = [[] for i in range(count)]
         for (rank, spot) in enumerate(sphere.places):
             if hangs is not None:
@@ -395,6 +417,10 @@ class Stones:
                     *ca, 1 if a else 0, *cb, 1 if b else 0))
                 self.loose.extend((i, -1, 0, 0, size, 0, 0,
                                    chance.random()))
+        # Each cover's own stones first: the first of them is the one that
+        # hangs on the wall
+        for (i, stone) in below:
+            self.of[i].append(stone)
 
     def hang(self, numbers, unseen):
         """

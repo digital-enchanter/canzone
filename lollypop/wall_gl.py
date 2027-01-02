@@ -194,8 +194,9 @@ void pose(int shape, out vec3 c, out vec3 u, out vec3 v, out vec3 looks_) {
         flatly(p, uPicture.x * .5 * mix(1., uSize.z, uSwap.y) * mix(1., most, grow), uFocal.w, c, u, v);
         looks_ = vec3(mix(before.a, after.a, t), uPicture.w * (1. - grow), 1.);
     }
-    if (cells.x < 0.) {
-        // A letter is a narrow strip at the right of its place, where its covers follow
+    if (cells.x < 0. && state.w < 2.) {
+        // A letter is a narrow strip at the right of its place, where its covers follow. (A stone of a picture that lies under the next one may
+        // have its place left of the window's edge: it is known by its delay)
         c += u * (1. + cells.x);
         u *= -cells.x;
     }
@@ -226,7 +227,7 @@ void main() {
         vec4(at.x * focal * uSize.y / uSize.x, at.y * focal, 0., -at.z);
     vTarget = mix(before.rgb, after.rgb, step(.5, uSwap.x));
     vLooks = looks;
-    vWide = cells.x < 0. ? -cells.x : 1.;
+    vWide = cells.x < 0. && state.w < 2. ? -cells.x : 1.;
     vState = vec4(l.y, l.z, state.y * uTurn.z, state.z * near);
 }
 """

@@ -11,7 +11,7 @@
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 from functools import lru_cache
-from math import cos, gcd, log10, pi, tan
+from math import cos, gcd, log10, log2, pi, tan
 
 """
     The equalizer's sums: eighteen pitches, how a pull bends them, which cover
@@ -261,16 +261,29 @@ def coefficients(band, gain, rate):
             -(1 - down) / b0)
 
 
-@lru_cache(maxsize=4)
+def there(rate):
+    """
+        How many of the bands a sound at this rate has. Its pitches end at
+        half the rate: a band whose middle lies there or above has nothing
+        to work at, and is left out
+        @param rate as int
+        @return int
+    """
+    return sum(1 for h in HZ if h < rate / 2)
+
+
+@lru_cache(maxsize=16)
 def points(rate):
     """
-        Where the curve is looked at: from low to high, and at the middle of
-        every band
+        Where the curve is looked at: from low to the highest pitch there
+        is, twelve times in every doubling, and at the middle of every band
         @param rate as int
         @return ((float, float)) => cos w and cos 2w
     """
-    hz = [30 * (rate / 2.05 / 30) ** (i / 120) for i in range(121)] + [
-        h for h in HZ if h < rate / 2]
+    top = rate / 2
+    count = max(1, round(12 * log2(max(2.0, top / 30))))
+    hz = [30 * (top / 30) ** (i / count) for i in range(count + 1)] + [
+        h for h in HZ if h < top]
     return tuple((cos(2 * pi * h / rate), cos(4 * pi * h / rate))
                  for h in sorted(hz))
 
@@ -296,26 +309,26 @@ def heard(filters, turns, rate):
     return [10 * log10(max(v, 1e-9)) for v in curve]
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=16)
 def middles(rate):
     """
-        The middle of every band, as heard() wants it
+        The middle of every band that is there, as heard() wants it
         @param rate as int
         @return ((float, float))
     """
-    return tuple((cos(2 * pi * min(h, rate * 0.49) / rate),
-                  cos(4 * pi * min(h, rate * 0.49) / rate)) for h in HZ)
+    return tuple((cos(2 * pi * h / rate), cos(4 * pi * h / rate))
+                 for h in HZ[:there(rate)])
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=16)
 def undoing(rate):
     """
         What undoes the bands' talking into each other: the inverse of how
         much of each is heard in the middle of every other
         @param rate as int
-        @return [[float]]
+        @return [[float]] => as many lines as there are bands at this rate
     """
-    n = BANDS
+    n = there(rate)
     each = [heard([6.0 if j == i else 0.0 for j in range(n)], middles(rate),
                   rate) for i in range(n)]
     lines = [[each[i][row] / 6 for i in range(n)] +
@@ -332,19 +345,23 @@ def undoing(rate):
     return [line[n:] for line in lines]
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=256)
 def filters_for(gains, rate=44100):
     """
         What the bands have to be set to so that one hears what the columns
         show. They overlap: set to +12 as they are, eight neighbours make
-        +22
+        +22. How much they overlap depends on the rate of the sound, and so
+        does which of them are there at all
         @param gains as (float) => dB, as shown
-        @param rate as int
-        @return (float) => dB, within what GStreamer takes
+        @param rate as int => of the sound that plays
+        @return (float) => dB, within what GStreamer takes; 0 for a band
+                           that is left out
     """
+    n = there(rate)
+    gains = tuple(gains[:n])
     if not any(gains):
         return (0.0,) * BANDS
-    result = [0.0] * BANDS
+    result = [0.0] * n
     left = list(gains)
     for turn in range(3):
         result = [max(-24.0, min(12.0, v + sum(
@@ -352,25 +369,30 @@ def filters_for(gains, rate=44100):
             for (v, line) in zip(result, undoing(rate))]
         left = [g - h for (g, h) in zip(gains, heard(
             result, middles(rate), rate))]
-    return tuple(result)
+    return tuple(result) + (0.0,) * (BANDS - n)
 
 
 def loudest(filters, rate=44100):
     """
         How much louder the loudest pitch gets
         @param filters as [float] => what the bands are set to
-        @param rate as int
+        @param rate as int => of the sound that plays
         @return float => dB, never less than 0
     """
     return max(0.0, max(heard(filters, points(rate), rate)))
 
 
-def room(filters):
+def room(filters, rate=44100):
     """
         How far the whole is turned down first, so that nothing is cut off
         @param filters as [float]
+        @param rate as int => of the sound that plays
         @return float => what a volume is multiplied by
     """
-    most = loudest(filters)
-    # A little more: a filter also moves the tops of a wave about
-    return 1.0 if most < 0.1 else 10 ** (-(most + 1) / 20)
+    most = loudest(filters, rate)
+    if not any(abs(f) >= 0.01 for f in filters):
+        return 1.0
+    # A little more than the loudest pitch asks for: a filter also moves
+    # the tops of a wave about. One that only takes away does so too, by
+    # 1.4 dB at the worst with music made as loud as records are
+    return 10 ** (-max(most + 1, 1.5) / 20)

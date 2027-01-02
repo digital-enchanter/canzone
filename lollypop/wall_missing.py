@@ -15,7 +15,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
 from threading import Thread
 
-from lollypop import wall_names
+from lollypop import wall_into, wall_names
 from lollypop.define import App
 from lollypop.logger import Logger
 from lollypop.sqlcursor import SqlCursor
@@ -142,6 +142,11 @@ class Search(GObject.Object):
                                    self.lookup.picture(a.cover)
                                    if a.cover else None) for a in answers]
             except Unanswered:
+                result = None
+            except Exception as e:
+                # An answer that isn't what was expected: the page says so,
+                # and doesn't go on asking for ever
+                Logger.warning("Search::one(): %s", e)
                 result = None
             GLib.idle_add(done, result)
         Thread(target=work, daemon=True).start()
@@ -543,6 +548,10 @@ class MissingPage(Gtk.ScrolledWindow):
                         names[p.rows[0].uri] = values
                     if into_files:
                         for row in p.rows:
+                            if wall_into.ending.is_set():
+                                # The program ends: the file in work is
+                                # finished, no other is begun
+                                return
                             try:
                                 wall_names.write_into_file(
                                     row.uri, values or {}, data)

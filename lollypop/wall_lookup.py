@@ -245,6 +245,11 @@ class Lookup:
                                          self.__agent)
             if status not in (200, 404):
                 return None
+            if data is not None and data[:3] != b"\xff\xd8\xff" and\
+                    data[:8] != b"\x89PNG\r\n\x1a\n":
+                # Whatever comes with "200" and is neither a JPEG nor a PNG
+                # is no cover, and nothing to write into a music file
+                data = None
             self.__covers[key] = data
         return self.__covers[key]
 

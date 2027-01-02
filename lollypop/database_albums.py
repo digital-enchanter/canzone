@@ -1350,31 +1350,73 @@ class AlbumsDatabase:
             @param disable_compilations as bool
             @return artist_ids as [int]
         """
-        ret = []
-        shared = None
         try:
-            with SqlCursor(self.__db) as sql:
-                request = "SELECT DISTINCT rowid\
-                           FROM tracks WHERE album_id=?"
-                result = sql.execute(request, (album_id,))
-                for track_id in list(itertools.chain(*result)):
-                    artist_ids = App().tracks.get_artist_ids(track_id)
-                    if disable_compilations:
-                        for artist_id in artist_ids:
-                            if artist_id not in ret:
-                                ret.append(artist_id)
-                    elif shared is None:
-                        ret = shared = artist_ids
-                    else:
-                        # Those who play on all of its songs: a guest on one
-                        # doesn't own the record
-                        ret = shared = [artist_id for artist_id in shared
-                                        if artist_id in artist_ids]
-                        if not shared:
-                            return [Type.COMPILATIONS]
+            return self.artists_of_sum(self.sum_artists(album_id),
+                                       disable_compilations)
         except Exception as e:
             Logger.error("AlbumsDatabase::calculate_artist_ids(): %s" % e)
-        return ret
+        return []
+
+    def sum_artists(self, album_id):
+        """
+            Who plays on the songs of a record, in two questions however many
+            songs it has: asked song by song, a record of thousands of files
+            without tags took a time that grew with the square of their number
+            @param album_id as int
+            @return [int, [int], {int: int}, {int: int}] => how many songs;
+                    the artists of the first of them; on how many songs each
+                    artist plays; where each comes first, to sort them by
+        """
+        with SqlCursor(self.__db) as sql:
+            (count, first) = sql.execute(
+                "SELECT COUNT(*), MIN(rowid) FROM tracks WHERE album_id=?",
+                (album_id,)).fetchone()
+            (counts, places) = ({}, {})
+            for (artist_id, songs, place) in sql.execute(
+                    "SELECT track_artists.artist_id,\
+                            COUNT(DISTINCT track_artists.track_id),\
+                            MIN(tracks.rowid * 4294967296 +\
+                                track_artists.rowid)\
+                     FROM tracks, track_artists\
+                     WHERE tracks.album_id=?\
+                     AND track_artists.track_id=tracks.rowid\
+                     GROUP BY track_artists.artist_id", (album_id,)):
+                counts[artist_id] = songs
+                places[artist_id] = place
+        return [count, [] if first is None else
+                App().tracks.get_artist_ids(first), counts, places]
+
+    def add_to_sum(self, summed, track_id, artist_ids):
+        """
+            Count a song on that came into the record after all the others
+            @param summed as [] => see sum_artists()
+            @param track_id as int => higher than any the record has
+            @param artist_ids as [int]
+        """
+        (count, first, counts, places) = summed
+        summed[0] = count + 1
+        if count == 0:
+            summed[1] = list(artist_ids)
+        for (n, artist_id) in enumerate(artist_ids):
+            counts[artist_id] = counts.get(artist_id, 0) + 1
+            places.setdefault(artist_id, track_id * 4294967296 + n)
+
+    def artists_of_sum(self, summed, disable_compilations):
+        """
+            The artists of a record whose songs name none for it
+            @param summed as [] => see sum_artists()
+            @param disable_compilations as bool
+            @return [int]
+        """
+        (count, first, counts, places) = summed
+        if disable_compilations:
+            # Everybody, in the order they come
+            return sorted(counts, key=places.get)
+        # Those who play on all of its songs: a guest on one doesn't own the
+        # record
+        shared = [artist_id for artist_id in first
+                  if counts.get(artist_id) == count]
+        return shared if shared or count < 2 else [Type.COMPILATIONS]
 
     def remove_device(self, index):
         """

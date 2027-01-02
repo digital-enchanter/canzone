@@ -12,11 +12,12 @@
 
 import json
 from hashlib import md5
-from os import makedirs, path, replace, stat, unlink, utime
+from os import makedirs, path, replace, unlink
 from threading import Lock
 from time import time
 from urllib.parse import unquote
 
+from lollypop import wall_into
 from lollypop.define import LOLLYPOP_DATA_PATH
 from lollypop.logger import Logger
 from lollypop.wall_desk import which
@@ -30,13 +31,16 @@ from lollypop.wall_desk import which
 NAMES = LOLLYPOP_DATA_PATH + "/names.json"
 PICTURES = LOLLYPOP_DATA_PATH + "/songs"
 CHANGES = LOLLYPOP_DATA_PATH + "/file-changes.jsonl"
+# The front covers that music files had before one was written into them
+BEFORE = LOLLYPOP_DATA_PATH + "/songs-before"
 
 TAKEN_BACK = LOLLYPOP_DATA_PATH + "/songs-taken-back.json"
 CREDITS = LOLLYPOP_DATA_PATH + "/photographs.json"
 
 names = {}
 credits = {}
-# A hand and the exchange with the other devices may both note something
+# A hand, a look through the folders and the exchange with the other devices
+# may all note something
 noting = Lock()
 
 
@@ -49,7 +53,7 @@ def load():
         if not path.exists(name):
             continue
         try:
-            with open(name) as f:
+            with open(name, encoding="utf-8") as f:
                 into.update(json.load(f))
         except Exception as e:
             # A comma too many, after somebody put it right by hand: it must
@@ -69,10 +73,11 @@ def put_credit(artist, credit):
         @param artist as str
         @param credit as str
     """
-    credits[artist] = credit
-    with open(CREDITS + ".new", "w") as f:
-        json.dump(credits, f, ensure_ascii=False, indent=1)
-    replace(CREDITS + ".new", CREDITS)
+    with noting:
+        credits[artist] = credit
+        with open(CREDITS + ".new", "w", encoding="utf-8") as f:
+            json.dump(credits, f, ensure_ascii=False, indent=1)
+        replace(CREDITS + ".new", CREDITS)
 
 
 def put(values):
@@ -81,15 +86,18 @@ def put(values):
         @param values as {str: {}/None} => uri: what is right; None forgets it
         @return {str: {}/None} => as it was, to put it back
     """
-    before = {uri: names.get(uri) for uri in values}
-    for (uri, value) in values.items():
-        if value:
-            names[uri] = value
-        else:
-            names.pop(uri, None)
-    with open(NAMES + ".new", "w") as f:
-        json.dump(names, f, ensure_ascii=False, indent=1)
-    replace(NAMES + ".new", NAMES)
+    # A look that finds a moved song notes it from its own thread, while a
+    # hand takes a proposal: one after the other, or the file is a mix of both
+    with noting:
+        before = {uri: names.get(uri) for uri in values}
+        for (uri, value) in values.items():
+            if value:
+                names[uri] = value
+            else:
+                names.pop(uri, None)
+        with open(NAMES + ".new", "w", encoding="utf-8") as f:
+            json.dump(names, f, ensure_ascii=False, indent=1)
+        replace(NAMES + ".new", NAMES)
     return before
 
 
@@ -139,7 +147,7 @@ def taken_back():
         @return {str: [int, str]} => uri: seconds, see which()
     """
     try:
-        with open(TAKEN_BACK) as f:
+        with open(TAKEN_BACK, encoding="utf-8") as f:
             found = json.load(f)
         return found if isinstance(found, dict) else {}
     except (OSError, ValueError):
@@ -157,7 +165,7 @@ def note_back(uri, when):
         if noted.get(uri) == when:
             return
         noted[uri] = when
-        with open(TAKEN_BACK + ".new", "w") as f:
+        with open(TAKEN_BACK + ".new", "w", encoding="utf-8") as f:
             json.dump({u: at for (u, at) in noted.items() if at}, f,
                       ensure_ascii=False)
         replace(TAKEN_BACK + ".new", TAKEN_BACK)
@@ -192,76 +200,114 @@ def put_picture(uri, data, by_hand=True):
     return before
 
 
+def kind_of_picture(data):
+    """
+        What kind of picture this is, if it is one a music file can hold
+        @param data as bytes/None
+        @return str/None => "image/jpeg" or "image/png"
+    """
+    if data and data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    elif data and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
 def write_into_file(uri, values, picture=None):
     """
-        Write names and a cover into the music file itself. What was there is
-        noted in file-changes.jsonl first, so that it can be put back
+        Write names and a cover into the music file itself: see wall_into.
+        What was there is noted in file-changes.jsonl first, and a front
+        cover that is replaced is kept in songs-before/, so that it can be
+        put back: take_back()
         @param uri as str
         @param values as {}
-        @param picture as bytes/None => a jpeg
+        @param picture as bytes/None => a jpeg or a png
         @return bool => False if this kind of file can't hold them
     """
-    import mutagen
-    name = unquote(uri[7:])
-    music = mutagen.File(name, easy=True)
-    if music is None or type(music).__name__ in ("WAVE", "AIFF"):
-        return False
-    if music.tags is None:
-        music.add_tags()
-    artists = ", ".join((values.get("artists") or "").split(";"))
-    wanted = {"title": values.get("name"), "artist": artists, "album": values.get("album"),
-              "date": str(values["year"]) if values.get("year") else None,
-              "tracknumber": str(values["number"])
-              if values.get("number") else None}
+    artists = [one.strip() for one in (values.get("artists") or "").split(
+        ";") if one.strip()]
+    wanted = {"title": [values.get("name")], "artist": artists,
+              "album": [values.get("album")],
+              "date": [str(values["year"]) if values.get("year") else None],
+              "tracknumber": [str(values["number"])
+                              if values.get("number") else None]}
     if values.get("album") and artists:
-        wanted["albumartist"] = artists
-    before = {}
-    for (key, value) in wanted.items():
-        if value:
-            before[key] = list(music.tags.get(key, []))
-    with open(CHANGES, "a") as f:
-        f.write(json.dumps({"at": int(time()), "file": name,
-                            "before": before, "after": {
-                                k: v for (k, v) in wanted.items() if v},
-                            "picture": picture is not None},
-                           ensure_ascii=False) + "\n")
-    times = stat(name)
-    for (key, value) in wanted.items():
-        if value:
-            music.tags[key] = [value]
-    music.save()
-    if picture is not None:
-        write_picture(mutagen.File(name), picture)
-    # A second later than before: it stays where it was among what came in
-    # last, and whatever carries the files to the phone still sees a change
-    utime(name, (times.st_atime, times.st_mtime + 1))
-    return True
+        wanted["albumartist"] = [", ".join(artists)]
+    mime = kind_of_picture(picture)
+    return change(uri, {key: value for (key, value) in wanted.items()
+                        if value and value[0]},
+                  None if mime is None else [(mime, "", picture)])
 
 
-def write_picture(music, picture):
+def take_back(uri):
     """
-        Write a cover into a file that is open
-        @param music as mutagen.FileType
-        @param picture as bytes => a jpeg
+        Put a music file back as it was before the last thing written into
+        it: the names it had, and its own front cover
+        @param uri as str
+        @return bool => False if nothing is known of it
     """
-    kind = type(music).__name__
-    if kind == "MP3":
-        from mutagen.id3 import APIC
-        music.tags.delall("APIC")
-        music.tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="",
-                            data=picture))
-    elif kind == "FLAC":
-        from mutagen.flac import Picture
-        cover = Picture()
-        (cover.type, cover.mime, cover.data) = (3, "image/jpeg", picture)
-        music.clear_pictures()
-        music.add_picture(cover)
-    elif kind == "MP4":
-        from mutagen.mp4 import MP4Cover
-        music.tags["covr"] = [MP4Cover(picture, MP4Cover.FORMAT_JPEG)]
-    else:
-        return
-    music.save()
+    name = path.realpath(unquote(uri[7:]))
+    last = None
+    try:
+        with open(CHANGES, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    noted = json.loads(line)
+                except ValueError:
+                    continue
+                if noted.get("file") in (name, unquote(uri[7:])):
+                    last = noted
+    except OSError:
+        pass
+    if last is None:
+        return False
+    front = None
+    if "pictures" in last:
+        front = []
+        for (mime, caption, kept) in last["pictures"]:
+            with open("%s/%s" % (BEFORE, kept), "rb") as f:
+                front.append((mime, caption, f.read()))
+    elif last.get("picture"):
+        # Noted by versions 1.2 to 1.4, which kept no picture: only the
+        # names can go back
+        Logger.warning("The cover %s had isn't kept anywhere", name)
+    return change(uri, last["before"], front)
+
+
+def change(uri, wanted, front):
+    """
+        Note what a music file says, then change it
+        @param uri as str
+        @param wanted as {str: [str]} => see wall_into.WORDS; [] takes away
+        @param front as [(str, str, bytes)]/None => see wall_into.write()
+        @return bool
+    """
+    name = path.realpath(unquote(uri[7:]))
+    kind = wall_into.kind_of(name)
+    if kind is None:
+        return False
+    said = wall_into.read(name, kind)
+    fronts = [one[1:] for one in said["pictures"] if one[0] == wall_into.FRONT]
+    if front is not None and (kind[0] not in wall_into.WITH_COVER or
+                              [tuple(one) for one in front] == fronts):
+        front = None
+    at = int(time())
+    noted = {"at": at, "file": name,
+             "before": {key: said["words"].get(key, []) for key in wanted},
+             "after": wanted, "picture": front is not None}
+    if front is not None:
+        noted["pictures"] = []
+        makedirs(BEFORE, exist_ok=True)
+        for (n, (mime, caption, data)) in enumerate(fronts):
+            kept = "%s-%d-%d.%s" % (md5(uri.encode("utf-8")).hexdigest(), at,
+                                    n, "png" if mime == "image/png" else "jpg")
+            with open("%s/%s" % (BEFORE, kept), "wb") as f:
+                f.write(data)
+            noted["pictures"].append([mime, caption, kept])
+    with noting:
+        with open(CHANGES, "a", encoding="utf-8") as f:
+            f.write(json.dumps(noted, ensure_ascii=False) + "\n")
+    return wall_into.write(name, wanted, front)
 
 
 def has_picture(uri):
@@ -285,3 +331,5 @@ def has_picture(uri):
 
 
 load()
+# What a start that was ended while it wrote left beside a music file
+wall_into.tidy()

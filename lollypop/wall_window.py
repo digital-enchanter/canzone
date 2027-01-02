@@ -47,6 +47,7 @@ from lollypop.wall_widget import Desk
 from lollypop import wall_order
 from lollypop.wall_together import Together
 from lollypop.wall_gallery import FEW, Gallery, Offer, pictures_offer
+from lollypop.settings import keep_look
 from lollypop.wall_ground import Ground, lightest
 from lollypop.wall_kde import Shadow
 
@@ -153,6 +154,9 @@ class WallWindow(Handy.ApplicationWindow):
         """
         Handy.ApplicationWindow.__init__(
             self, application=App(), title=NAME, icon_name=IDENTITY)
+        # Before anything asks how it looks: whoever has music here has used
+        # it before, and keeps the window they know
+        keep_look(App().settings, not App().tracks.is_empty())
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS.encode("utf-8"))
         Gtk.StyleContext.add_provider_for_screen(
@@ -286,8 +290,15 @@ class WallWindow(Handy.ApplicationWindow):
         button.set_tooltip_text("Back (Escape)")
         button.set_focus_on_click(False)
         inside = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 8)
-        inside.add(Gtk.Image.new_from_surface(icon(
-            "backward", 18, "#eef0f3", self.get_scale_factor())))
+        arrow = Gtk.Image()
+
+        def draw(*ignore):
+            # Anew on a screen of another fineness, like every other icon
+            arrow.set_from_surface(icon("backward", 18, "#eef0f3",
+                                        arrow.get_scale_factor()))
+        arrow.connect("notify::scale-factor", draw)
+        draw()
+        inside.add(arrow)
         inside.add(Gtk.Label(label="Back"))
         button.add(inside)
         button.connect("clicked", lambda x: self.go_back() if self.__trail
@@ -1699,8 +1710,8 @@ class WallWindow(Handy.ApplicationWindow):
                 Gtk.Switch, Gtk.Button, Gtk.Scale, Gtk.Entry)) and key in (
                 Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down) or
                 (isinstance(focus, Gtk.Entry) or self.__by_keys and
-                 isinstance(focus, (Gtk.Switch, Gtk.Button))) and
-                key in (Gdk.KEY_space, Gdk.KEY_Return)):
+                 isinstance(focus, (Gtk.Switch, Gtk.Button, Gtk.Expander)))
+                and key in (Gdk.KEY_space, Gdk.KEY_Return)):
             # They are for what the keyboard stands on. A button that was
             # clicked with the mouse doesn't count: space stops the music
             return False
@@ -1722,7 +1733,9 @@ class WallWindow(Handy.ApplicationWindow):
                 10000 if key == Gdk.KEY_Right else -10000))))
         elif key == Gdk.KEY_Escape and self.stage.is_open:
             self.stage.close()
-        elif key == Gdk.KEY_F6 and on_wall:
+        elif key == Gdk.KEY_F6 and on_wall and self.space.is_usable:
+            # An artist's page and what a search found hang on the wall
+            # too, but the tool has nothing to say about them
             self.corner.take_keys()
         elif key == Gdk.KEY_Escape and self.corner.has_keys:
             self.canvas.grab_focus()
@@ -1869,11 +1882,48 @@ class WallWindow(Handy.ApplicationWindow):
             Ask for the size and the place it had when it last was a window
             among others
         """
-        size = App().settings.get_value("window-size")
-        position = App().settings.get_value("window-position")
-        self.resize(size[0], size[1])
-        if len(position) == 2:
+        (size, position) = self.__written()
+        if size is not None:
+            self.resize(size[0], size[1])
+        if position is not None:
             self.move(position[0], position[1])
+
+    def __written(self):
+        """
+            The size and the place that are written down, if they are a
+            size and a place. The screen it stood on may be gone since, a
+            second one unplugged or the laptop taken from its dock, and not
+            every window manager minds: Xfce's lays a window that is called
+            back where it is told, beside the screen. So a place where the
+            window's upper edge couldn't be got hold of is no place: it goes
+            to the screen that is nearest, all of it
+            @return ([int, int]/None, [int, int]/None)
+        """
+        size = list(App().settings.get_value("window-size"))
+        position = list(App().settings.get_value("window-position"))
+        if len(size) != 2:
+            return (None, None)
+        if len(position) != 2:
+            return (size, None)
+        display = self.get_display()
+        top = Gdk.Rectangle()
+        (top.x, top.y, top.width, top.height) = (*position, size[0],
+                                                 min(size[1], 80))
+        for i in range(display.get_n_monitors()):
+            (meets, common) = display.get_monitor(i).get_geometry()\
+                .intersect(top)
+            if meets and common.width >= 120 and common.height >= 40:
+                return (size, position)
+        screen = display.get_monitor_at_point(position[0] + size[0] // 2,
+                                              position[1] + size[1] // 2)
+        if screen is None:
+            return (size, position)
+        room = screen.get_workarea()
+        size = [min(size[0], room.width), min(size[1], room.height)]
+        return (size, [max(room.x, min(position[0],
+                                       room.x + room.width - size[0])),
+                       max(room.y, min(position[1],
+                                       room.y + room.height - size[1]))])
 
     def __on_hide(self, window):
         """
@@ -1892,11 +1942,10 @@ class WallWindow(Handy.ApplicationWindow):
             place before and thinks nothing has changed
         """
         window = self.get_window()
-        position = App().settings.get_value("window-position")
-        if window is None or len(position) != 2 or\
+        (size, position) = self.__written()
+        if window is None or position is None or\
                 "Wayland" in type(self.get_display()).__name__:
             return
-        size = App().settings.get_value("window-size")
         room = self.get_allocation()
         if not self.get_mapped():
             # Its parts laid out once, unseen: then they tell which shadow

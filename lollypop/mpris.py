@@ -19,7 +19,8 @@ from gi.repository import Gio, Gst, GLib, Gtk
 from random import randint
 
 from lollypop.logger import Logger
-from lollypop.define import App, ArtSize, ScanType, Notifications
+from lollypop.define import App, ArtSize, Notifications
+from lollypop.wall_single import single
 from lollypop.wall_theme import IDENTITY, NAME
 
 
@@ -180,6 +181,7 @@ class MPRIS(Server):
         self.__app = app
         self.__rating = None
         self.__lollypop_id = 0
+        self.__single = None
         self.__metadata = {"mpris:trackid": GLib.Variant(
             "o",
             "/org/mpris/MediaPlayer2/TrackList/NoTrack")}
@@ -196,51 +198,82 @@ class MPRIS(Server):
         App().player.connect("status-changed", self.__on_status_changed)
         App().player.connect("volume-changed", self.__on_volume_changed)
         App().player.connect("rate-changed", self.__on_rate_changed)
+        # While a file plays by itself (wall_single) the desktop's buttons
+        # and the media keys act on that, and afterwards on the music again
+        single.connect("changed", self.__on_single_changed)
 
     def Raise(self):
-        self.__app.window.present_with_time(Gtk.get_current_event_time())
+        if single.is_open:
+            single.card.present_with_time(Gtk.get_current_event_time())
+        elif self.__app.show_window(False):
+            self.__app.window.present_with_time(
+                Gtk.get_current_event_time())
 
     def Quit(self):
         self.__app.quit()
 
     def Next(self):
+        if single.is_open:
+            single.go(1)
+            return
         App().player.next()
         if App().settings.get_enum("notifications") == Notifications.MPRIS:
             App().notify.send_track(App().player.current_track)
 
     def Previous(self):
+        if single.is_open:
+            single.go(-1)
+            return
         App().player.prev()
         if App().settings.get_enum("notifications") == Notifications.MPRIS:
             App().notify.send_track(App().player.current_track)
 
     def Pause(self):
-        App().player.pause()
+        if single.is_open:
+            single.pause()
+        else:
+            App().player.pause()
 
     def PlayPause(self):
-        if App().player.current_track.id is None:
+        if single.is_open:
+            single.play_pause()
+        elif App().player.current_track.id is None:
             self.Play()
         else:
             App().player.play_pause()
 
     def Stop(self):
-        App().player.stop()
+        if single.is_open:
+            single.pause()
+        else:
+            App().player.stop()
 
     def Play(self):
-        if App().player.current_track.id is None:
+        if single.is_open:
+            single.play()
+        elif App().player.current_track.id is None:
             # As a press on the window's own button
-            App().window.play_again()
+            if self.__app.show_window(False):
+                App().window.play_again()
         else:
             App().player.play()
 
     def SetPosition(self, track_id, position):
         # Another song plays by now: then it isn't meant
-        if track_id == self.__metadata["mpris:trackid"].get_string():
+        if track_id != self.__metadata["mpris:trackid"].get_string():
+            return
+        if single.is_open:
+            single.seek(max(0, position / 1000))
+        else:
             App().player.seek(max(0, position / 1000))
 
     def OpenUri(self, uri):
-        App().scanner.update(ScanType.EXTERNAL, [uri])
+        App().open_uris([uri])
 
     def Seek(self, offset):
+        if single.is_open:
+            single.step(offset / 1000)
+            return
         position = App().player.position
         App().player.seek(max(0, position + offset / 1000))
 
@@ -289,8 +322,16 @@ class MPRIS(Server):
         elif property_name == "Position":
             return GLib.Variant(
                 "x",
-                App().player.position * 1000)
+                (single.sound.position if single.is_open
+                 else App().player.position) * 1000)
         elif property_name == "CanPlay":
+            return GLib.Variant("b", True)
+        elif single.is_open and property_name in ["CanGoNext",
+                                                  "CanGoPrevious"]:
+            (count, many) = single.count
+            return GLib.Variant("b", count < many if property_name ==
+                                "CanGoNext" else count > 1)
+        elif single.is_open and property_name == "CanPause":
             return GLib.Variant("b", True)
         elif property_name == "CanGoNext":
             return GLib.Variant("b", App().player.next_track.id is not None)
@@ -361,6 +402,8 @@ class MPRIS(Server):
         return GLib.Variant("o", "/org/gnome/Lollypop/TrackId/%s" % track_id)
 
     def __get_status(self):
+        if single.is_open:
+            return "Playing" if single.sound.is_playing else "Paused"
         state = App().player.get_status()
         if state == Gst.State.PLAYING:
             return "Playing"
@@ -371,7 +414,17 @@ class MPRIS(Server):
 
     def __update_metadata(self):
         self.__metadata = {}
-        if App().player.current_track.id is None or\
+        if single.is_open:
+            # Nothing of it is kept anywhere: its picture isn't told
+            (one, sound) = (single.one, single.sound)
+            self.__metadata = {
+                "mpris:trackid": self.__track_id,
+                "xesam:title": GLib.Variant("s", one.name),
+                "xesam:artist": GLib.Variant("as", [one.who]),
+                "mpris:length": GLib.Variant(
+                    "x", int(sound.duration or one.duration) * 1000),
+                "xesam:url": GLib.Variant("s", one.uri)}
+        elif App().player.current_track.id is None or\
                 self.__get_status() == "Stopped":
             self.__metadata = {"mpris:trackid": GLib.Variant(
                 "o",
@@ -418,6 +471,26 @@ class MPRIS(Server):
 
     def __on_seeked(self, player, position):
         self.Seeked(position * 1000)
+
+    def __on_single_changed(self, single):
+        """
+            Another file plays by itself, it stands still or goes on, or
+            it was closed and the music is what there is again
+        """
+        if single.is_open and single.one is not self.__single:
+            self.__track_id = self.__get_media_id(0)
+        elif not single.is_open and self.__single is not None:
+            self.__track_id = self.__get_media_id(self.__lollypop_id)
+        self.__single = single.one
+        self.__update_metadata()
+        try:
+            self.PropertiesChanged(self.__MPRIS_PLAYER_IFACE, {
+                "Metadata": GLib.Variant("a{sv}", self.__metadata),
+                "PlaybackStatus": GLib.Variant("s", self.__get_status()),
+                "CanGoNext": self.Get(None, "CanGoNext"),
+                "CanGoPrevious": self.Get(None, "CanGoPrevious")}, [])
+        except Exception as e:
+            Logger.error("MPRIS::__on_single_changed(): %s" % e)
 
     def __on_volume_changed(self, player, data=None):
         self.PropertiesChanged(self.__MPRIS_PLAYER_IFACE,
